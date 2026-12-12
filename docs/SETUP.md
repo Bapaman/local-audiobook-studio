@@ -44,6 +44,31 @@ cd local-audiobook-studio
 
 Пути здесь приведены как пример. Дескрипторы создаются для конкретных файлов и установленного окружения; переносить чужой дескриптор без повторной проверки нельзя.
 
+### Отдельная копия Python для студии
+
+Если существующие дескрипторы указывают на общую установку Python 3.11,
+подготовьте отдельную копию из их списков файлов. Оба дескриптора должны
+ссылаться на одну и ту же версию и состав базовой установки. Выберите новую
+папку для копии.
+
+```powershell
+py -3.11 -I -S -B .\scripts\app\Prepare-StudioPython.py `
+  --runtime-config 'C:\Models\Studio\corpus-runtime.json' `
+  --runtime-config 'C:\Models\Studio\voxcpm-runtime.json' `
+  --output 'C:\Models\Studio\python-base'
+
+.\scripts\app\Start-LocalStudio.ps1 `
+  -Configuration Release `
+  -TtsCorpusRuntimeConfig 'C:\Models\Studio\corpus-runtime.json' `
+  -VoxCpmTrainingRuntimeConfig 'C:\Models\Studio\voxcpm-runtime.json' `
+  -StudioPythonRoot 'C:\Models\Studio\python-base'
+```
+
+Скрипт проверяет размер и SHA-256 каждого файла перед публикацией папки.
+Параметр `-StudioPythonRoot` запускает Whisper, обучение и синтез VoxCPM2
+из этой копии. Студия по-прежнему проверяет закреплённые файлы и сопоставляет
+сохранённые модели с исходными дескрипторами.
+
 CPU-путь VoxCPM2 допускает запуск при 16 ГиБ свободной физической памяти. Для вычислительного процесса установлены ограничения: два логических процессора, 13 ГиБ памяти и 300 секунд на нативное окно. Подготовка окружения тоже занимает время. Компьютеру с 16 ГиБ общей памяти этого обычно недостаточно.
 
 ## Первый проект

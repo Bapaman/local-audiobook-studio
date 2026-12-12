@@ -11,6 +11,9 @@ public sealed record TtsCorpusRuntimeOptions(string PythonPath, string PythonBas
 {
     internal string? DescriptorPath { get; init; }
     internal string? DescriptorSha256 { get; init; }
+    internal PythonBaseReplica? PythonReplica { get; init; }
+    internal string PythonBaseInUse => PythonReplica?.Root ?? PythonBaseRoot;
+    internal string PythonPathInUse => PythonReplica?.Executable ?? PythonPath;
 
     internal static TtsCorpusRuntimeOptions Read(string path)
     {

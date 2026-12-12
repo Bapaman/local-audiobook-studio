@@ -164,11 +164,12 @@ internal sealed class TtsCorpusNativeExecutor(TtsCorpusRuntime runtime, ITtsCorp
 
     private static ProcessStartInfo StartInfo(TtsCorpusRuntimeOptions options, string request, string sha, string gate)
     {
-        var start = new ProcessStartInfo(options.PythonPath) { WorkingDirectory = options.WorkerRoot, UseShellExecute = false, CreateNoWindow = true,
+        var start = new ProcessStartInfo(options.PythonPathInUse) { WorkingDirectory = options.WorkerRoot, UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true };
         foreach (string arg in new[] { "-I", "-S", "-B", "-u", Path.Combine(options.WorkerRoot, "worker.py"), "--request", request, "--request-sha256", sha, "--gate", gate }) start.ArgumentList.Add(arg);
         foreach (string key in start.Environment.Keys.Where(k => k.StartsWith("PYTHON", StringComparison.OrdinalIgnoreCase)).ToArray()) start.Environment.Remove(key);
-        start.Environment["PATH"] = Path.GetDirectoryName(options.PythonPath) + ";" + options.PythonBaseRoot + ";" + Environment.GetFolderPath(Environment.SpecialFolder.System);
+        start.Environment.Remove("__PYVENV_LAUNCHER__");
+        start.Environment["PATH"] = Path.GetDirectoryName(options.PythonPathInUse) + ";" + options.PythonBaseInUse + ";" + Environment.GetFolderPath(Environment.SpecialFolder.System);
         start.Environment["HF_HUB_OFFLINE"] = "1"; start.Environment["TRANSFORMERS_OFFLINE"] = "1"; start.Environment["HF_HUB_DISABLE_TELEMETRY"] = "1";
         start.Environment["CUDA_VISIBLE_DEVICES"] = ""; start.Environment["OMP_NUM_THREADS"] = "2"; start.Environment["MKL_NUM_THREADS"] = "2";
         start.Environment["OPENBLAS_NUM_THREADS"] = "2"; start.Environment["NUMEXPR_NUM_THREADS"] = "2"; start.Environment["TOKENIZERS_PARALLELISM"] = "false";

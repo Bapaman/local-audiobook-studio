@@ -26,7 +26,7 @@ internal sealed class VoxCpmInferenceRuntime(VoxCpmTrainingRuntime training, str
         try
         {
             string root = VoxCpmTrainingFilePins.Absolute(WorkerRoot);
-            foreach (string other in new[] { Training.Options.WorkerRoot,Training.Options.SourceRoot,Training.Options.ModelRoot,Training.Options.PythonBaseRoot }.Concat(Training.Options.DependencySites))
+            foreach (string other in new[] { Training.Options.WorkerRoot,Training.Options.SourceRoot,Training.Options.ModelRoot,Training.Options.PythonBaseInUse }.Concat(Training.Options.DependencySites))
             {
                 string path = VoxCpmTrainingFilePins.Absolute(other);
                 if (Within(root,path) || Within(path,root)) throw new WorkerClientException("worker.runtime.not_ready",true);

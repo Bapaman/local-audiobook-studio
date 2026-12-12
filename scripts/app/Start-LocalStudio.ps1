@@ -10,6 +10,7 @@ param(
     [string]$TtsCorpusRuntimeConfig,
     [string]$VoxCpmTrainingRuntimeConfig,
     [string]$VoiceFfmpeg,
+    [string]$StudioPythonRoot,
     [switch]$SkipBuild
 )
 Set-StrictMode -Version Latest
@@ -73,6 +74,16 @@ if ($TrainingRuntimeConfig) { $launchArguments += @('--training-runtime-config',
 if ($TtsCorpusRuntimeConfig) { $launchArguments += @('--tts-corpus-runtime-config', ('"' + $TtsCorpusRuntimeConfig + '"')) }
 if ($VoxCpmTrainingRuntimeConfig) { $launchArguments += @('--voxcpm-training-runtime-config', ('"' + $VoxCpmTrainingRuntimeConfig + '"')) }
 if ($VoiceFfmpeg) { $launchArguments += @('--voice-ffmpeg', ('"' + $VoiceFfmpeg + '"')) }
+if ($StudioPythonRoot) {
+    if ($StudioPythonRoot -notmatch '^[A-Za-z]:[\\/]' -or $StudioPythonRoot -match '[\x00-\x1f";]') {
+        throw 'StudioPythonRoot must be a separate absolute local directory.'
+    }
+    $StudioPythonRoot = (Resolve-Path -LiteralPath $StudioPythonRoot).Path
+    if (-not (Test-Path -LiteralPath (Join-Path $StudioPythonRoot 'python.exe') -PathType Leaf)) {
+        throw 'The studio Python interpreter is missing.'
+    }
+    $launchArguments += @('--studio-python-root', ('"' + $StudioPythonRoot + '"'))
+}
 Push-Location -LiteralPath $repositoryRoot
 try {
     if (-not $SkipBuild) {

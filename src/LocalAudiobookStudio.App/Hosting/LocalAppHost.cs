@@ -220,8 +220,15 @@ internal sealed record LocalAppHostDependencies(
         TtsCorpusRuntimeOptions? corpus = null;
         VoxCpmTrainingRuntimeOptions? vox = null;
         string? voiceFfmpeg = null;
+        string? studioPythonRoot = null;
         while (true)
         {
+            if (args.Length >= 2 && args[^2] == "--studio-python-root")
+            {
+                if (studioPythonRoot != null) throw new ArgumentException("Duplicate studio Python options.");
+                studioPythonRoot = CanonicalLocalRoot(args[^1]);
+                args = args[..^2]; continue;
+            }
             if (args.Length >= 2 && args[^2] == "--voice-ffmpeg")
             {
                 if (voiceFfmpeg != null) throw new ArgumentException("Duplicate voice decoder options.");
@@ -252,6 +259,16 @@ internal sealed record LocalAppHostDependencies(
                 args = args[..^4]; continue;
             }
             break;
+        }
+        if (studioPythonRoot != null)
+        {
+            if (corpus == null && vox == null) throw new ArgumentException("Studio Python requires a configured runtime.");
+            if (corpus != null)
+                corpus = corpus with { PythonReplica = new(corpus.PythonBaseRoot, corpus.PythonPath, studioPythonRoot,
+                    corpus.DependencySites.Concat([corpus.WorkerRoot, corpus.ModelRoot])) };
+            if (vox != null)
+                vox = vox with { PythonReplica = new(vox.PythonBaseRoot, vox.PythonPath, studioPythonRoot,
+                    vox.DependencySites.Concat([vox.WorkerRoot, vox.SourceRoot, vox.ModelRoot, vox.CachePath])) };
         }
         if (args.Length == 0) return CreateDefault() with { WorkerOptions = worker, TrainingOptions = training, TtsCorpusOptions = corpus, VoxCpmTrainingOptions = vox, VoiceFfmpeg = voiceFfmpeg };
         if ((args.Length != 2 && args.Length != 4) || args[0] != "--synthetic-data-root"

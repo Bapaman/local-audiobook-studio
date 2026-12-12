@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using LocalAudiobookStudio.App.Hosting;
 using LocalAudiobookStudio.Application.TtsCorpus;
 using static LocalAudiobookStudio.App.TtsCorpus.TtsCorpusJson;
 
@@ -50,33 +51,38 @@ internal sealed class TtsCorpusRuntimeInventory : ITtsCorpusRuntimeInventory
             using var document = Parse(inventoryBytes); var root = document.RootElement;
             Fields(root, "schemaVersion", "files"); Require(Integer(root.GetProperty("schemaVersion"), 1, 1) == 1);
             var entries = root.GetProperty("files"); Require(entries.ValueKind == JsonValueKind.Array && entries.GetArrayLength() is > 0 and <= 100000);
-            var files = new Dictionary<string, (long Bytes, string Sha)>(StringComparer.OrdinalIgnoreCase);
+            string Map(string path) => options.PythonReplica?.Map(path) ?? path;
+            var declaredFiles = new Dictionary<string, (long Bytes, string Sha)>(StringComparer.OrdinalIgnoreCase);
             foreach (var entry in entries.EnumerateArray())
             {
                 Fields(entry, "path", "bytes", "sha256");
-                string path = TtsCorpusFilePins.Absolute(Text(entry.GetProperty("path")));
-                Require(files.TryAdd(path, (Integer(entry.GetProperty("bytes"), 0, 17179869184), Hash(entry.GetProperty("sha256")))));
+                string path = LocalAppHostDependencies.CanonicalLocalRoot(Text(entry.GetProperty("path")));
+                Require(declaredFiles.TryAdd(path, (Integer(entry.GetProperty("bytes"), 0, 17179869184), Hash(entry.GetProperty("sha256")))));
             }
+            var files = options.PythonReplica == null ? declaredFiles :
+                declaredFiles.ToDictionary(entry => Map(entry.Key), entry => entry.Value, StringComparer.OrdinalIgnoreCase);
+            if (options.PythonReplica is { } replica)
+                Require(replica.MatchesExecutable(files) && files.TryAdd(replica.SearchPath, PythonBaseReplica.SearchPathPin));
 
             // A closed inventory covers every file reachable from these configured roots,
             // including bytecode, native libraries and package metadata. No glob admission.
             var required = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (string directory in new[] { options.PythonBaseRoot }.Concat(options.DependencySites))
+            foreach (string directory in new[] { options.PythonBaseInUse }.Concat(options.DependencySites))
                 foreach (string file in Enumerate(pins, directory)) Require(required.Add(file) || files.ContainsKey(file));
-            string python = TtsCorpusFilePins.Absolute(options.PythonPath); required.Add(python);
+            string python = Map(LocalAppHostDependencies.CanonicalLocalRoot(options.PythonPath)); required.Add(python);
             string interpreterDirectory = Path.GetDirectoryName(python)!;
             foreach (string file in Directory.EnumerateFiles(interpreterDirectory)) required.Add(TtsCorpusFilePins.Absolute(file));
             pins.PinDirectory(interpreterDirectory);
             string? venv = Path.GetDirectoryName(interpreterDirectory);
-            if (Path.GetFileName(interpreterDirectory).Equals("Scripts", StringComparison.OrdinalIgnoreCase))
+            if (options.PythonReplica?.UsesVenvRedirector ?? Path.GetFileName(interpreterDirectory).Equals("Scripts", StringComparison.OrdinalIgnoreCase))
             {
                 Require(venv != null); string cfg = Path.Combine(venv!, "pyvenv.cfg"); required.Add(cfg);
                 var config = await pins.ReadAsync(cfg, 32768, files.TryGetValue(cfg, out var cfgPin) ? cfgPin.Sha : throw Invalid(), token);
                 string cfgText = Encoding.UTF8.GetString(await Bytes(config, token));
                 var homes = cfgText.Split('\n').Select(l => l.Split('=', 2)).Where(p => p.Length == 2 && p[0].Trim().Equals("home", StringComparison.OrdinalIgnoreCase)).ToArray();
-                Require(homes.Length == 1 && string.Equals(TtsCorpusFilePins.Absolute(homes[0][1].Trim()), TtsCorpusFilePins.Absolute(options.PythonBaseRoot), StringComparison.OrdinalIgnoreCase));
+                Require(homes.Length == 1 && string.Equals(LocalAppHostDependencies.CanonicalLocalRoot(homes[0][1].Trim()), options.PythonBaseRoot, StringComparison.OrdinalIgnoreCase));
             }
-            else Require(python.StartsWith(TtsCorpusFilePins.Absolute(options.PythonBaseRoot) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase));
+            else Require(python.StartsWith(TtsCorpusFilePins.Absolute(options.PythonBaseInUse) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase));
 
             string[] workerFiles = Enumerate(pins, options.WorkerRoot).ToArray();
             Require(workerFiles.Length == 4);
@@ -86,7 +92,7 @@ internal sealed class TtsCorpusRuntimeInventory : ITtsCorpusRuntimeInventory
                 Require(workerFiles.Contains(path, StringComparer.OrdinalIgnoreCase)); required.Add(path);
                 Require(files.TryGetValue(path, out var scriptPin) && scriptPin.Sha == script.Value);
             }
-            Require(required.SetEquals(files.Keys));
+            Require(required.Contains(options.PythonPathInUse) && required.SetEquals(files.Keys));
             foreach (var file in files.OrderBy(f => f.Key, StringComparer.OrdinalIgnoreCase))
             {
                 token.ThrowIfCancellationRequested();
@@ -97,12 +103,12 @@ internal sealed class TtsCorpusRuntimeInventory : ITtsCorpusRuntimeInventory
             Require(options.DependencySites.Any(site => files.ContainsKey(Path.Combine(site, "soundfile.py"))));
             // Re-enumeration catches newly inserted importables before the gate opens.
             var after = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (string directory in new[] { options.PythonBaseRoot, options.WorkerRoot }.Concat(options.DependencySites))
+            foreach (string directory in new[] { options.PythonBaseInUse, options.WorkerRoot }.Concat(options.DependencySites))
                 foreach (string file in Enumerate(pins, directory)) after.Add(file);
             Require(after.All(required.Contains));
             var fingerprint = new StringBuilder("tts-corpus-v1|-I|-S|-B|-u|cap13958643712|reserve3221225472|deadline300|cpu2|threads2/1\n");
             fingerprint.Append(JsonSerializer.Serialize(options, Options)).Append('\n').Append(ModelLockSha256).Append('\n');
-            foreach (var entry in files.OrderBy(f => f.Key, StringComparer.OrdinalIgnoreCase))
+            foreach (var entry in declaredFiles.OrderBy(f => f.Key, StringComparer.OrdinalIgnoreCase))
                 fingerprint.Append(entry.Key.ToUpperInvariant()).Append('|').Append(entry.Value.Bytes.ToString(System.Globalization.CultureInfo.InvariantCulture)).Append('|').Append(entry.Value.Sha).Append('\n');
             string hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(fingerprint.ToString())));
             return new(hash, modelFiles, pins);

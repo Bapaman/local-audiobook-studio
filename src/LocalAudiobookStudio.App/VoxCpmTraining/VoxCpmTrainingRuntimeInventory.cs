@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using LocalAudiobookStudio.App.Hosting;
 using LocalAudiobookStudio.Application.VoxCpmTraining;
 using static LocalAudiobookStudio.App.VoxCpmTraining.VoxCpmTrainingJson;
 
@@ -50,7 +51,7 @@ internal sealed class VoxCpmTrainingRuntimeInventory : IVoxCpmTrainingRuntimeInv
             var cache = training.GetProperty("cache"); Fields(cache, "bytes", "sha256", "layoutSha256");
             long cacheBytes = Integer(cache.GetProperty("bytes"), 9536873992, 9536873992);
             string cacheSha = Hash(cache.GetProperty("sha256")), cacheLayoutSha = Hash(cache.GetProperty("layoutSha256"));
-            foreach (string root in new[] { options.PythonBaseRoot, options.WorkerRoot, options.SourceRoot }.Concat(options.DependencySites))
+            foreach (string root in new[] { options.PythonBaseInUse, options.WorkerRoot, options.SourceRoot }.Concat(options.DependencySites))
                 Require(!Within(options.CachePath, root) && !Within(options.CachePath + ".voxcpm-training.lock", root));
             // The cache itself is not an immutable importable and must permit a
             // writable mapping. Exclusive lease/full hash belongs to each window.
@@ -175,26 +176,33 @@ internal sealed class VoxCpmTrainingRuntimeInventory : IVoxCpmTrainingRuntimeInv
     {
         Fields(inventory, "schemaVersion", "files"); Integer(inventory.GetProperty("schemaVersion"), 1, 1);
         var entries = inventory.GetProperty("files"); Require(entries.ValueKind == JsonValueKind.Array && entries.GetArrayLength() is > 0 and <= 100000);
+        string Map(string path) => options.PythonReplica?.Map(path) ?? path;
         var files = new Dictionary<string, (long Bytes, string Sha)>(StringComparer.OrdinalIgnoreCase);
         foreach (var entry in entries.EnumerateArray())
         {
             Fields(entry, "path", "bytes", "sha256");
             string path = VoxCpmTrainingFilePins.LexicalAbsolute(Text(entry.GetProperty("path")));
-            Require(files.TryAdd(path, (Integer(entry.GetProperty("bytes"), 0, 17179869184), Hash(entry.GetProperty("sha256")))));
+            Require(files.TryAdd(Map(path), (Integer(entry.GetProperty("bytes"), 0, 17179869184), Hash(entry.GetProperty("sha256")))));
         }
+        if (options.PythonReplica is { } replica)
+            Require(replica.MatchesExecutable(files) && files.TryAdd(replica.SearchPath, PythonBaseReplica.SearchPathPin));
+        string python = Map(VoxCpmTrainingFilePins.LexicalAbsolute(options.PythonPath));
+        string interpreter = Path.GetDirectoryName(python)!;
+        bool usesVenv = options.PythonReplica?.UsesVenvRedirector
+            ?? Path.GetFileName(interpreter).Equals("Scripts", StringComparison.OrdinalIgnoreCase);
+
         HashSet<string> Required()
         {
             var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (string directory in new[] { options.PythonBaseRoot, options.WorkerRoot }.Concat(options.DependencySites))
+            foreach (string directory in new[] { options.PythonBaseInUse, options.WorkerRoot }.Concat(options.DependencySites))
                 foreach (string file in Enumerate(pins, directory)) set.Add(file);
-            string python = VoxCpmTrainingFilePins.LexicalAbsolute(options.PythonPath), interpreter = Path.GetDirectoryName(python)!;
             pins.PinDirectory(interpreter); set.Add(python);
             foreach (string file in Directory.EnumerateFiles(interpreter)) set.Add(VoxCpmTrainingFilePins.LexicalAbsolute(file));
-            if (Path.GetFileName(interpreter).Equals("Scripts", StringComparison.OrdinalIgnoreCase)) set.Add(Path.Combine(Path.GetDirectoryName(interpreter)!, "pyvenv.cfg"));
-            else Require(Within(python, options.PythonBaseRoot));
+            if (usesVenv) set.Add(Path.Combine(Path.GetDirectoryName(interpreter)!, "pyvenv.cfg"));
+            else Require(Within(python, options.PythonBaseInUse));
             return set;
         }
-        var required = Required(); Require(required.SetEquals(files.Keys));
+        var required = Required(); Require(required.Contains(options.PythonPathInUse) && required.SetEquals(files.Keys));
         VerifyWorkerDirectory(options.WorkerRoot);
         foreach (var script in Scripts.Values)
         {
@@ -206,14 +214,13 @@ internal sealed class VoxCpmTrainingRuntimeInventory : IVoxCpmTrainingRuntimeInv
             token.ThrowIfCancellationRequested();
             var stream = await pins.ReadAsync(file.Key, file.Value.Bytes, file.Value.Sha, token); Require(stream.Length == file.Value.Bytes);
         }
-        string interpreterDir = Path.GetDirectoryName(options.PythonPath)!;
-        if (Path.GetFileName(interpreterDir).Equals("Scripts", StringComparison.OrdinalIgnoreCase))
+        if (usesVenv)
         {
-            string cfg = Path.Combine(Path.GetDirectoryName(interpreterDir)!, "pyvenv.cfg");
+            string cfg = Path.Combine(Path.GetDirectoryName(interpreter)!, "pyvenv.cfg");
             var stream = await pins.ReadAsync(cfg, 32768, files[cfg].Sha, token);
             string text = new UTF8Encoding(false, true).GetString(await Bytes(stream, token));
             var homes = text.Split('\n').Select(l => l.Split('=', 2)).Where(p => p.Length == 2 && p[0].Trim().Equals("home", StringComparison.OrdinalIgnoreCase)).ToArray();
-            Require(homes.Length == 1 && string.Equals(VoxCpmTrainingFilePins.Absolute(homes[0][1].Trim()), options.PythonBaseRoot, StringComparison.OrdinalIgnoreCase));
+            Require(homes.Length == 1 && string.Equals(VoxCpmTrainingFilePins.LexicalAbsolute(homes[0][1].Trim()), options.PythonBaseRoot, StringComparison.OrdinalIgnoreCase));
         }
         foreach (string module in new[] { "numpy", "scipy", "torch", "transformers", "safetensors", "pydantic", "einops" })
             Require(options.DependencySites.Any(site => files.ContainsKey(Path.Combine(site, module, "__init__.py"))));

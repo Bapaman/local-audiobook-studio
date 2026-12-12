@@ -114,12 +114,13 @@ internal sealed class VoxCpmInferenceNativeExecutor(VoxCpmInferenceRuntime runti
     }
     private ProcessStartInfo StartInfo(VoxCpmTrainingRuntimeOptions options,string request,string sha,string gate,string? decoderCache)
     {
-        var start=new ProcessStartInfo(options.PythonPath){WorkingDirectory=runtime.WorkerRoot,UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true,RedirectStandardInput=true};
+        var start=new ProcessStartInfo(options.PythonPathInUse){WorkingDirectory=runtime.WorkerRoot,UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true,RedirectStandardInput=true};
         foreach(string arg in new[]{"-I","-S","-B","-u",Path.Combine(runtime.WorkerRoot,"worker.py"),"--training-worker-root",options.WorkerRoot,"--request",request,"--request-sha256",sha,"--gate",gate})start.ArgumentList.Add(arg);
         foreach(string key in start.Environment.Keys.Where(k=>k.StartsWith("PYTHON",StringComparison.OrdinalIgnoreCase)).ToArray())start.Environment.Remove(key);
+        start.Environment.Remove("__PYVENV_LAUNCHER__");
         foreach(string key in start.Environment.Keys.Where(k=>k.StartsWith("LIBROSA_CACHE_",StringComparison.OrdinalIgnoreCase)).ToArray())start.Environment.Remove(key);
         start.Environment["LIBROSA_CACHE_LEVEL"]="0";
-        start.Environment["PATH"]=Path.GetDirectoryName(options.PythonPath)+";"+options.PythonBaseRoot+";"+Environment.GetFolderPath(Environment.SpecialFolder.System);
+        start.Environment["PATH"]=Path.GetDirectoryName(options.PythonPathInUse)+";"+options.PythonBaseInUse+";"+Environment.GetFolderPath(Environment.SpecialFolder.System);
         foreach(string key in new[]{"HF_HUB_OFFLINE","TRANSFORMERS_OFFLINE","HF_HUB_DISABLE_TELEMETRY"})start.Environment[key]="1";
         start.Environment["CUDA_VISIBLE_DEVICES"]="";foreach(string key in new[]{"OMP_NUM_THREADS","MKL_NUM_THREADS","OPENBLAS_NUM_THREADS","NUMEXPR_NUM_THREADS"})start.Environment[key]="2";
         // Librosa's eager Numba signatures must not add files to the admitted runtime.

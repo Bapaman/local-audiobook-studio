@@ -1,4 +1,5 @@
 using LocalAudiobookStudio.App.VoxCpmTraining;
+using LocalAudiobookStudio.App.Hosting;
 using LocalAudiobookStudio.Application.VoxCpmTraining;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -58,11 +59,13 @@ public sealed class VoxCpmTrainingRuntimeTests
         Assert.Equal(4, inventory.Calls);
     }
 
-    [Fact]
-    public async Task Closed_runtime_rejects_inserted_importable_and_fresh_descriptor_hash_mismatch()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Closed_runtime_rejects_inserted_importable_and_fresh_descriptor_hash_mismatch(bool useReplica)
     {
         using var fixture = new VoxRuntimeFixture();
-        string config = fixture.Config(); var options = VoxCpmTrainingRuntimeOptions.Read(config);
+        string config = fixture.Config(fixture.Child("base/python.exe")); var options = VoxCpmTrainingRuntimeOptions.Read(config);
         string baseRoot = options.PythonBaseRoot;
         Directory.CreateDirectory(baseRoot);
         File.WriteAllBytes(Path.Combine(baseRoot, "python.exe"), [0]);
@@ -78,6 +81,33 @@ public sealed class VoxCpmTrainingRuntimeTests
             path, bytes = new FileInfo(path).Length, sha256 = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)))
         }).ToArray();
         JsonElement inventory = JsonSerializer.SerializeToElement(new { schemaVersion = 1, files });
+        if (useReplica)
+        {
+            string replica = fixture.Child("replica");
+            Directory.CreateDirectory(replica);
+            File.Copy(options.PythonPath, Path.Combine(replica, "python.exe"));
+            File.WriteAllBytes(Path.Combine(baseRoot, "unrelated-user-module.py"), [0]);
+            using (var pins = new VoxCpmTrainingFilePins())
+                await Assert.ThrowsAsync<VoxCpmTrainingExecutionException>(() => VoxCpmTrainingRuntimeInventory.VerifyClosedRuntimeAsync(options, pins, inventory, TestContext.Current.CancellationToken));
+            var configuration = LocalAppHostDependencies.CreateForArguments(["--voxcpm-training-runtime-config", config, "--studio-python-root", replica]);
+            options = configuration.VoxCpmTrainingOptions!;
+            File.WriteAllText(Path.Combine(replica, PythonBaseReplica.SearchPathFileName), PythonBaseReplica.SearchPathContents);
+            Assert.Equal(Path.Combine(replica, "python.exe"), options.PythonPathInUse);
+            string searchPath = Path.Combine(replica, PythonBaseReplica.SearchPathFileName);
+            File.AppendAllText(searchPath, "external\n");
+            using (var pins = new VoxCpmTrainingFilePins())
+                await Assert.ThrowsAsync<VoxCpmTrainingExecutionException>(() => VoxCpmTrainingRuntimeInventory.VerifyClosedRuntimeAsync(options, pins, inventory, TestContext.Current.CancellationToken));
+            File.WriteAllText(searchPath, PythonBaseReplica.SearchPathContents);
+            File.WriteAllBytes(options.PythonPathInUse, [1]);
+            using (var pins = new VoxCpmTrainingFilePins())
+                await Assert.ThrowsAsync<VoxCpmTrainingExecutionException>(() => VoxCpmTrainingRuntimeInventory.VerifyClosedRuntimeAsync(options, pins, inventory, TestContext.Current.CancellationToken));
+            File.WriteAllBytes(options.PythonPathInUse, [0]);
+            string extra = Path.Combine(replica, "undeclared.py");
+            File.WriteAllBytes(extra, [0]);
+            using (var pins = new VoxCpmTrainingFilePins())
+                await Assert.ThrowsAsync<VoxCpmTrainingExecutionException>(() => VoxCpmTrainingRuntimeInventory.VerifyClosedRuntimeAsync(options, pins, inventory, TestContext.Current.CancellationToken));
+            File.Delete(extra);
+        }
         using (var pins = new VoxCpmTrainingFilePins())
             await VoxCpmTrainingRuntimeInventory.VerifyClosedRuntimeAsync(options, pins, inventory, TestContext.Current.CancellationToken);
         File.WriteAllBytes(Path.Combine(options.DependencySites[0], "undeclared.py"), [0]);
@@ -109,12 +139,12 @@ internal sealed class VoxRuntimeFixture : IDisposable
     internal string Root { get; } = Path.Combine(Path.GetTempPath(), "las-vox-runtime-" + Guid.NewGuid().ToString("N"));
     internal VoxRuntimeFixture() => Directory.CreateDirectory(Root);
     internal string Child(string relative) => Path.Combine(Root, relative);
-    internal string Config()
+    internal string Config(string? pythonPath = null)
     {
         string path = Child("descriptor.json");
         File.WriteAllText(path, System.Text.Json.JsonSerializer.Serialize(new
         {
-            pythonPath = Child("python.exe"), pythonBaseRoot = Child("base"), dependencySites = new[] { Child("sites") },
+            pythonPath = pythonPath ?? Child("python.exe"), pythonBaseRoot = Child("base"), dependencySites = new[] { Child("sites") },
             workerRoot = Child("worker"), sourceRoot = Child("source"), modelRoot = Child("model"),
             trainingLockPath = Child("lock.json"), runtimeInventoryPath = Child("inventory.json"), cachePath = Child("cache.bin")
         }));
