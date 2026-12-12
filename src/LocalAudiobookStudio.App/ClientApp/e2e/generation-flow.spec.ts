@@ -245,7 +245,7 @@ test('production UI previews, plays, keeps running without a tab and controls sa
   expect(foreign).toEqual([]); expect(violations).toEqual([]); expect(errors).toEqual([]);
 });
 
-test('imports a TXT book by headings and exports the narrated chapters in their original order', async ({ page, context, generationHost }, testInfo) => {
+test('imports a TXT book by headings and preserves the chapter order after correcting a number', async ({ page, context, generationHost }, testInfo) => {
   const title = 'Импорт книги по главам';
   await prepareVoice(page, generationHost, title, 60);
   await page.setViewportSize({ width: 390, height: 844 });
@@ -285,6 +285,30 @@ test('imports a TXT book by headings and exports the narrated chapters in their 
   expect(chapter1).toBeGreaterThan(0);
   expect(chapter2).toBeGreaterThan(chapter1);
   await expect(reopened.getByRole('link', { name: 'Скачать всю книгу · WAV' })).toBeVisible();
+
+  await projectScreen(reopened, 'Тексты').click();
+  const headingAudio = reopened.getByLabel('Аудио фрагмента 1', { exact: true });
+  const followingAudio = reopened.getByLabel('Аудио фрагмента 2', { exact: true });
+  await expect(headingAudio).toHaveAttribute('src', /\/artifacts\//);
+  await expect(followingAudio).toHaveAttribute('src', /\/artifacts\//);
+  const originalHeading = (await headingAudio.getAttribute('src'))!;
+  const originalFollowing = (await followingAudio.getAttribute('src'))!;
+  await reopened.getByLabel('Текст фрагмента 1', { exact: true }).fill('Глава пе́рвая.');
+  await reopened.getByRole('button', { name: 'Сохранить фрагмент 1', exact: true }).click();
+  await expect(headingAudio).toHaveCount(0);
+  await expect(followingAudio).toHaveAttribute('src', originalFollowing);
+  await reopened.getByRole('button', { name: 'К озвучиванию фрагмента 1', exact: true }).click();
+  await reopened.getByRole('button', { name: 'Озвучить выбранные фрагменты', exact: true }).click();
+  await expect(archive).toBeVisible({ timeout: 25_000 });
+  await expect(reopened.getByRole('region', { name: 'Последнее задание' }).getByText('Готово: 1 из 1')).toBeVisible();
+  await expect(reopened.getByLabel('Текст для озвучивания').getByRole('option')).toHaveText(['1 · Глава 1', '2 · Глава IV']);
+
+  await projectScreen(reopened, 'Тексты').click();
+  await expect(headingAudio).toHaveAttribute('src', /\/artifacts\//);
+  await expect(headingAudio).not.toHaveAttribute('src', originalHeading);
+  await expect(followingAudio).toHaveAttribute('src', originalFollowing);
+  await reopened.getByText('Предыдущая запись', { exact: true }).click();
+  await expect(reopened.getByLabel('Предыдущая запись фрагмента 1')).toHaveAttribute('src', originalHeading);
 });
 
 test('completes a partially narrated book in one durable job and downloads both chapters', async ({ page, context, generationHost }, testInfo) => {
