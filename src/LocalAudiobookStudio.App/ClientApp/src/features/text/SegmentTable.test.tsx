@@ -87,6 +87,63 @@ it('keeps the text intact when stress is requested for a range or a full fragmen
   expect(props.onSave).not.toHaveBeenCalled();
 });
 
+it('applies the suggested chapter heading as a cancelable draft and saves it only on request', async () => {
+  const user = userEvent.setup();
+  const onSave = vi.fn().mockResolvedValue(undefined);
+  const onDirtyChange = vi.fn();
+  const heading = {
+    ...fragment(1, 'Глава IV — Часы'),
+    suggestedSpokenHeading: 'Глава четвёртая — Часы',
+  };
+  render(<SegmentTable projectId="book1" busy={false} segments={[heading]}
+    refreshVersions={{}} onSave={onSave} onDirtyChange={onDirtyChange} />);
+  const field = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Текст фрагмента 1' });
+  const applyHeading = screen.getByRole('button', { name: 'Номер главы словами' });
+  field.focus();
+  field.setSelectionRange(0, 0);
+  await user.click(screen.getByRole('button', { name: 'Ударение · фрагмент 1' }));
+  expect(field).toHaveAccessibleDescription(/Выделите одну гласную/);
+
+  await user.click(applyHeading);
+  expect(field).toHaveValue('Глава четвёртая — Часы');
+  expect(field).toHaveFocus();
+  expect([field.selectionStart, field.selectionEnd]).toEqual([22, 22]);
+  expect(field).not.toHaveAccessibleDescription();
+  expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+  expect(onSave).not.toHaveBeenCalled();
+
+  await user.click(screen.getByRole('button', { name: 'Отменить правку фрагмента 1' }));
+  expect(field).toHaveValue('Глава IV — Часы');
+  expect(onDirtyChange).toHaveBeenLastCalledWith(false);
+  expect(onSave).not.toHaveBeenCalled();
+
+  await user.click(applyHeading);
+  await user.click(screen.getByRole('button', { name: 'Сохранить фрагмент 1' }));
+  expect(onSave).toHaveBeenCalledExactlyOnceWith('s1', 'Глава четвёртая — Часы');
+});
+
+it('offers chapter wording only where the server suggests it and protects a manual draft', async () => {
+  const user = userEvent.setup();
+  const segments = [
+    { ...fragment(1, 'Глава I'), suggestedSpokenHeading: 'Глава первая' },
+    fragment(2, 'Глава II'),
+    { ...fragment(3, 'Моё название.'), originalText: 'Глава III', normalizedText: 'Глава III' },
+  ];
+  const props = { projectId: 'book1', refreshVersions: {}, segments, onSave: vi.fn() };
+  const { rerender } = render(<SegmentTable {...props} busy />);
+  const applyHeading = screen.getByRole('button', { name: 'Номер главы словами' });
+  expect(applyHeading).toBeDisabled();
+
+  rerender(<SegmentTable {...props} busy={false} />);
+  expect(applyHeading).toBeEnabled();
+  const field = screen.getByRole('textbox', { name: 'Текст фрагмента 1' });
+  await user.type(field, ' — мой вариант');
+  expect(applyHeading).toBeDisabled();
+  await user.click(applyHeading);
+  expect(field).toHaveValue('Глава I — мой вариант');
+  expect(props.onSave).not.toHaveBeenCalled();
+});
+
 it('retains an off-page draft through filtering and saves it from the draft list', async () => {
   const segments = Array.from({ length: 15 }, (_, index) => fragment(index + 1));
   segments[1] = { ...segments[1], outputArtifactId: 'verified-audio' };

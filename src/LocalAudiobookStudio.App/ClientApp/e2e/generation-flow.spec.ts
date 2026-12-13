@@ -417,8 +417,8 @@ test('completes a partially narrated book in one durable job and downloads both 
   await expect(nextReview).toBeVisible();
 });
 
-test('keeps the previous recording beside the regenerated fragment after reopening', async ({ page, generationHost }, testInfo) => {
-  await prepareProject(page, generationHost, 'Сравнение озвучки', 'Первая история.', 5);
+test('keeps the previous recording after spelling and regenerating a chapter heading', async ({ page, generationHost }, testInfo) => {
+  await prepareProject(page, generationHost, 'Сравнение озвучки', 'Глава 1', 5);
   const start = page.getByRole('button', { name: 'Озвучить выбранные фрагменты' });
   await start.click();
   const currentAudio = page.getByLabel('Аудио фрагмента 1', { exact: true });
@@ -442,7 +442,7 @@ test('keeps the previous recording beside the regenerated fragment after reopeni
   await projectScreen(page, 'Тексты').click();
   await expect(reviewed).toBeChecked();
 
-  const note = 'Уточнить ударение в слове «история».';
+  const note = 'Проверить, как звучит номер главы.';
   await page.getByRole('button', { name: 'Добавить замечание к фрагменту 1' }).click();
   await page.getByLabel('Замечание к фрагменту 1').fill(note);
   await page.getByRole('button', { name: 'Сохранить замечание' }).click();
@@ -460,11 +460,19 @@ test('keeps the previous recording beside the regenerated fragment after reopeni
   await projectScreen(page, 'Озвучивание').click();
   await page.getByRole('button', { name: 'Прослушать текст' }).click();
   await page.getByRole('button', { name: 'Открыть фрагмент в редакторе' }).click();
-  await page.getByLabel('Текст фрагмента 1').fill('Первая история началась утром.');
+  const heading = page.getByLabel('Текст фрагмента 1', { exact: true });
+  const spell = page.getByRole('button', { name: 'Номер главы словами', exact: true });
+  await spell.click();
+  await expect(heading).toHaveValue('Глава первая.');
+  await expect(currentAudio).toHaveAttribute('src', oldSource);
+  await page.getByRole('button', { name: 'Отменить правку фрагмента 1', exact: true }).click();
+  await expect(heading).toHaveValue('Глава 1');
+  await spell.click();
   await expect(page.getByText('После сохранения потребуется новое озвучивание.')).toBeVisible();
   await page.getByRole('button', { name: 'Сохранить фрагмент 1' }).click();
   await expect(page.getByText('Нужно исправить', { exact: true })).toBeVisible();
   await expect(page.getByText(note, { exact: true })).toBeVisible();
+  await expect(spell).toHaveCount(0);
   await expect(reviewed).toHaveCount(0);
   await expect(currentAudio).toHaveCount(0);
   await projectScreen(page, 'Озвучивание').click();
@@ -473,7 +481,7 @@ test('keeps the previous recording beside the regenerated fragment after reopeni
   await projectScreen(page, 'Тексты').click();
   await previous.click();
   const comparison = page.locator('details').filter({ has: previous });
-  await expect(comparison.getByText('Первая история.', { exact: true })).toBeVisible();
+  await expect(comparison.getByText('Глава 1', { exact: true })).toBeVisible();
   await expect(previousAudio).toHaveAttribute('src', oldSource);
 
   await page.getByRole('button', { name: 'К озвучиванию фрагмента 1' }).click();
@@ -502,7 +510,7 @@ test('keeps the previous recording beside the regenerated fragment after reopeni
   await expect(currentAudio).toHaveAttribute('src', newSource);
   await expect(reviewed).not.toBeChecked();
   await expect(page.getByText(note, { exact: true })).toBeVisible();
-  const amendedNote = 'Проверить ударение и паузу после слова «история».';
+  const amendedNote = 'Сверить ударение в слове «первая».';
   await page.getByRole('button', { name: 'Изменить замечание к фрагменту 1' }).click();
   await page.getByLabel('Замечание к фрагменту 1').fill(amendedNote);
   await page.getByRole('button', { name: 'Сохранить замечание' }).click();

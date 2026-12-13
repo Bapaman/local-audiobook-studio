@@ -235,7 +235,7 @@ function SegmentEditor({ projectId, segment, number, busy, spoken, onSave, onCha
   const textField = useRef<HTMLTextAreaElement>(null);
   const pendingSelection = useRef<{ text: string; caret: number }>(undefined);
   const [stressHint, setStressHint] = useState('');
-  const { outputArtifactId, audioReviewed, correction } = segment;
+  const { outputArtifactId, audioReviewed, correction, suggestedSpokenHeading } = segment;
   const previous = segment.previousAudio;
   useLayoutEffect(() => {
     const players = [audio.current, earlierAudio.current];
@@ -252,6 +252,12 @@ function SegmentEditor({ projectId, segment, number, busy, spoken, onSave, onCha
     textField.current.focus({ preventScroll: true });
     textField.current.setSelectionRange(pending.caret, pending.caret);
   }, [spoken]);
+
+  function changeSpokenWithCaret(text: string, caret: number) {
+    pendingSelection.current = { text, caret };
+    setStressHint('');
+    onChange(text);
+  }
 
   function toggleStress() {
     const field = textField.current;
@@ -273,9 +279,7 @@ function SegmentEditor({ projectId, segment, number, busy, spoken, onSave, onCha
       field.focus({ preventScroll: true });
       return;
     }
-    pendingSelection.current = { text, caret: vowel.index + replacement.length };
-    setStressHint('');
-    onChange(text);
+    changeSpokenWithCaret(text, vowel.index + replacement.length);
   }
 
   function finishComparison() {
@@ -347,6 +351,10 @@ function SegmentEditor({ projectId, segment, number, busy, spoken, onSave, onCha
         <button disabled={busy || !spoken.trim() || !dirty} aria-label={`Сохранить фрагмент ${number}`}>Сохранить фрагмент {number}</button>
         <button type="button" className="quiet" disabled={busy} aria-label={`Ударение · фрагмент ${number}`}
           onClick={toggleStress}>Ударение</button>
+        {suggestedSpokenHeading && <button type="button" className="quiet" disabled={busy || dirty}
+          onClick={() => changeSpokenWithCaret(suggestedSpokenHeading, suggestedSpokenHeading.length)}>
+          Номер главы словами
+        </button>}
         {onPrepareFragment && <button type="button" className="quiet" disabled={busy || preparationBlocked}
           aria-label={`К озвучиванию фрагмента ${number}`}
           onClick={() => onPrepareFragment(segment.id)}>К озвучиванию</button>}

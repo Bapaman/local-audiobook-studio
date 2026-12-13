@@ -2,6 +2,7 @@ using LocalAudiobookStudio.Application.Errors;
 using LocalAudiobookStudio.Application.Models;
 using LocalAudiobookStudio.Core.Projects;
 using LocalAudiobookStudio.Core.Storage;
+using LocalAudiobookStudio.Core.Text;
 using LocalAudiobookStudio.Application.Artifacts;
 using LocalAudiobookStudio.Application.Jobs;
 using LocalAudiobookStudio.Audio;
@@ -271,22 +272,44 @@ public sealed class StudioProjectService(ProjectCatalogOptions options, IProject
     }
     private static ProjectSnapshotDto Map(ProjectReadSnapshot snapshot) => Map(snapshot.State, snapshot.OutputArtifactIds, snapshot.PreviousAudio);
     internal static ProjectSnapshotDto Map(ProjectState state, IReadOnlyDictionary<string, string>? outputArtifactIds = null,
-        IReadOnlyDictionary<string, PreviousSegmentAudio>? previousAudio = null) => new(state.Metadata.Id, state.Metadata.Title, state.Revision,
-        state.VoiceRecording is { } recording ? new(recording.Id, recording.Sha256, recording.ByteLength, recording.SampleCount / 48, recording.HasClippingWarning) : null,
-        state.Voice is { StartMilliseconds: { } start, EndMilliseconds: { } end } voice ? new(voice.Id, start, end, voice.Transcript) : null,
-        state.Chapters.FirstOrDefault() is { } chapter ? MapDocument(chapter) : null,
-        state.Segments.Select(x =>
-        {
-            var previous = previousAudio?.GetValueOrDefault(x.Id);
-            var current = outputArtifactIds?.GetValueOrDefault(x.Id);
-            return new SegmentDto(x.Id, x.Order, x.OriginalText, x.NormalizedText, x.SpokenText, x.TextHash, x.Status,
-                current, previous == null ? null : new(previous.ArtifactId, previous.SpokenText),
-                current != null && current == x.ReviewedArtifactId,
-                x.Correction is { } correction ? new(correction.Note, correction.NeedsNewAudio(current)) : null);
-        }).ToArray(),
-        state.Chapters.Count > 0, state.Voice != null,
-        state.Chapters.Count > 1 && state.Chapters.All(c => c.Provenance != null) ? state.Chapters.OrderBy(c => c.Order).Select(c =>
-            new ProjectTextDocumentDto(c.Id,c.Order,MapDocument(c)!,state.Segments.Where(s => s.ChapterId == c.Id).OrderBy(s => s.Order).Select(s => s.Id).ToArray())).ToArray() : null);
+        IReadOnlyDictionary<string, PreviousSegmentAudio>? previousAudio = null)
+    {
+        var remainingEditableChapters = state.Chapters.Where(c => c.Provenance != null).ToDictionary(c => c.Id);
+        return new(state.Metadata.Id, state.Metadata.Title, state.Revision,
+            state.VoiceRecording is { } recording ? new(recording.Id, recording.Sha256, recording.ByteLength, recording.SampleCount / 48, recording.HasClippingWarning) : null,
+            state.Voice is { StartMilliseconds: { } start, EndMilliseconds: { } end } voice ? new(voice.Id, start, end, voice.Transcript) : null,
+            state.Chapters.FirstOrDefault() is { } chapter ? MapDocument(chapter) : null,
+            state.Segments.Select(x =>
+            {
+                var previous = previousAudio?.GetValueOrDefault(x.Id);
+                var current = outputArtifactIds?.GetValueOrDefault(x.Id);
+                // Project state enumerates segments in ordinal order.
+                var suggestion = remainingEditableChapters.Remove(x.ChapterId, out var owner) ? SuggestSpokenHeading(owner, x) : null;
+                return new SegmentDto(x.Id, x.Order, x.OriginalText, x.NormalizedText, x.SpokenText, x.TextHash, x.Status,
+                    current, previous == null ? null : new(previous.ArtifactId, previous.SpokenText),
+                    current != null && current == x.ReviewedArtifactId,
+                    x.Correction is { } correction ? new(correction.Note, correction.NeedsNewAudio(current)) : null)
+                {
+                    SuggestedSpokenHeading = suggestion
+                };
+            }).ToArray(),
+            state.Chapters.Count > 0, state.Voice != null,
+            state.Chapters.Count > 1 && state.Chapters.All(c => c.Provenance != null) ? state.Chapters.OrderBy(c => c.Order).Select(c =>
+                new ProjectTextDocumentDto(c.Id,c.Order,MapDocument(c)!,state.Segments.Where(s => s.ChapterId == c.Id).OrderBy(s => s.Order).Select(s => s.Id).ToArray())).ToArray() : null);
+    }
+
+    private static string? SuggestSpokenHeading(ChapterRecord chapter, SegmentRecord first)
+    {
+        if (first.SpokenText != first.NormalizedText || first.BoundaryAfter == null ||
+            string.IsNullOrEmpty(first.Versions.TextFrontend) || string.IsNullOrEmpty(first.Versions.Segmenter))
+            return null;
+        var firstLine = chapter.NormalizedText.AsSpan().TrimStart();
+        int newline = firstLine.IndexOf('\n');
+        if (newline >= 0) firstLine = firstLine[..newline];
+        if (!firstLine.SequenceEqual(first.NormalizedText)) return null;
+        return TextImportService.SpellChapterHeading(first.NormalizedText) is { Length: <= SemanticSegmenter.MaximumCodeUnits } suggestion
+            ? suggestion : null;
+    }
 
     private static TextDocumentDto? MapDocument(ChapterRecord chapter) => chapter.Provenance is { } provenance ?
         new(provenance.SourceKind.ToString(),provenance.DisplayName,provenance.SourceEncoding,provenance.SourceHash,

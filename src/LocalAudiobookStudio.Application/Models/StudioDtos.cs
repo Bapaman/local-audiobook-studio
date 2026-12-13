@@ -15,7 +15,11 @@ public sealed record AudioCorrectionDto(string Note, bool NeedsNewAudio);
 public sealed record SegmentDto(string Id, int Order, string OriginalText, string NormalizedText, string SpokenText, string ContentHash, string Status, string? OutputArtifactId = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PreviousSegmentAudioDto? PreviousAudio = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool AudioReviewed = false,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AudioCorrectionDto? Correction = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AudioCorrectionDto? Correction = null)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SuggestedSpokenHeading { get; init; }
+}
 public sealed record ImportPastedText(string DisplayName, string Text);
 public sealed record AppendPastedText(string DisplayName, string Text, string TextId);
 public sealed record UpdateSpokenText(string SpokenText);

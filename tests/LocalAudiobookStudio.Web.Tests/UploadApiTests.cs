@@ -220,6 +220,12 @@ public sealed class UploadApiTests
             segments.Select(segment => segment.GetProperty("normalizedText").GetString()));
         Assert.Equal(["Глава 7", introContinuation, firstHeading, "Лида взяла 2 книги.", secondHeading, "Часы пробили 9."],
             segments.Select(segment => segment.GetProperty("spokenText").GetString()));
+        for (int i = 0; i < segments.Length; i++)
+        {
+            string? expected = spellNumbers ? null : i switch { 2 => "Глава первая.", 4 => "Глава четвёртая — Часы", _ => null };
+            if (expected is null) Assert.False(segments[i].TryGetProperty("suggestedSpokenHeading", out _));
+            else Assert.Equal(expected, segments[i].GetProperty("suggestedSpokenHeading").GetString());
+        }
 
         var heading = segments[2];
         using var saveAgain = await host.SendAsync(HttpMethod.Patch, route + "/segments/" + heading.GetProperty("id").GetString(),
@@ -227,6 +233,48 @@ public sealed class UploadApiTests
         Assert.Equal(HttpStatusCode.OK, saveAgain.StatusCode);
         var savedHeading = (await ApiTestHost.JsonAsync(saveAgain)).GetProperty("segments")[2];
         Assert.Equal(heading.GetProperty("contentHash").GetString(), savedHeading.GetProperty("contentHash").GetString());
+    }
+
+    [Fact]
+    public async Task Reopened_existing_text_suggests_only_the_first_heading_until_it_is_edited()
+    {
+        await using var host = await ApiTestHost.StartAsync();
+        var project = await host.CreateAsync();
+        string route = $"/api/projects/{project.Id}";
+        const string original = "\r\n  Глава IV — Фонарь\r\nТекст.\r\nГлава 8\r\nЭто цитата.";
+        using var import = await host.SendAsync(HttpMethod.Post, route + "/text/paste",
+            JsonContent.Create(new { displayName = "Книга", text = original }), project.ETag);
+        Assert.Equal(HttpStatusCode.OK, import.StatusCode);
+
+        using var reopened = await host.SendAsync(HttpMethod.Get, route);
+        var snapshot = await ApiTestHost.JsonAsync(reopened);
+        var segments = snapshot.GetProperty("segments").EnumerateArray().ToArray();
+        Assert.Equal("Глава IV — Фонарь", segments[0].GetProperty("spokenText").GetString());
+        Assert.Equal("Глава четвёртая — Фонарь", segments[0].GetProperty("suggestedSpokenHeading").GetString());
+        Assert.Equal("Глава 8", segments[2].GetProperty("spokenText").GetString());
+        Assert.All(segments.Skip(1), segment => Assert.False(segment.TryGetProperty("suggestedSpokenHeading", out _)));
+        Assert.Equal(import.Headers.ETag, reopened.Headers.ETag);
+
+        using var edited = await host.SendAsync(HttpMethod.Patch, route + "/segments/" + segments[0].GetProperty("id").GetString(),
+            JsonContent.Create(new { spokenText = "Глава четвёртая. Фонарь." }), reopened.Headers.ETag!.Tag);
+        Assert.Equal(HttpStatusCode.OK, edited.StatusCode);
+        var after = await ApiTestHost.JsonAsync(edited);
+        Assert.False(after.GetProperty("segments")[0].TryGetProperty("suggestedSpokenHeading", out _));
+        Assert.Equal(original, after.GetProperty("textDocument").GetProperty("originalText").GetString());
+    }
+
+    [Fact]
+    public async Task Heading_near_the_fragment_limit_omits_a_suggestion_that_cannot_be_saved()
+    {
+        await using var host = await ApiTestHost.StartAsync();
+        var project = await host.CreateAsync();
+        string original = "Глава 4 — " + new string('я', 310);
+        using var import = await host.SendAsync(HttpMethod.Post, $"/api/projects/{project.Id}/text/paste",
+            JsonContent.Create(new { displayName = "Книга", text = original }), project.ETag);
+        Assert.Equal(HttpStatusCode.OK, import.StatusCode);
+        var heading = Assert.Single((await ApiTestHost.JsonAsync(import)).GetProperty("segments").EnumerateArray());
+        Assert.Equal(original, heading.GetProperty("spokenText").GetString());
+        Assert.False(heading.TryGetProperty("suggestedSpokenHeading", out _));
     }
 
     [Fact]

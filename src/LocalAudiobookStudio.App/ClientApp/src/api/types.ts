@@ -4,7 +4,7 @@ export interface VoiceRecording { artifactId: string; sha256: string; byteLength
 export interface VoiceAnchor { artifactId: string; startMilliseconds: number; endMilliseconds: number; transcript: string }
 export interface TextDocument { sourceKind: string; displayName: string; encoding: string; sha256: string; byteCount: number; originalText: string; normalizedText: string }
 export interface ProjectTextDocument { id: string; order: number; document: TextDocument; segmentIds: string[] }
-export interface Segment { id: string; order: number; originalText: string; normalizedText: string; spokenText: string; contentHash: string; status: string; outputArtifactId?: string | null; previousAudio?: { artifactId: string; spokenText: string }; audioReviewed?: boolean; correction?: { note: string; needsNewAudio: boolean } }
+export interface Segment { id: string; order: number; originalText: string; normalizedText: string; spokenText: string; suggestedSpokenHeading?: string; contentHash: string; status: string; outputArtifactId?: string | null; previousAudio?: { artifactId: string; spokenText: string }; audioReviewed?: boolean; correction?: { note: string; needsNewAudio: boolean } }
 export interface ProjectSnapshot { id: string; displayName: string; revision: number; voiceRecording: VoiceRecording | null; voiceAnchor: VoiceAnchor | null; textDocument: TextDocument | null; segments: Segment[]; textDocuments?: ProjectTextDocument[] | null; hasAcceptedText?: boolean; hasAcceptedVoice?: boolean }
 export interface SnapshotResponse { snapshot: ProjectSnapshot; etag: string }
 export interface ConfirmAnchor { startMilliseconds: number; endMilliseconds: number; transcript: string; pairListenedAndConfirmed: boolean }
