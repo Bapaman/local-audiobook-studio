@@ -8,16 +8,17 @@ namespace LocalAudiobookStudio.Core.Storage;
 
 public sealed partial class ProjectDatabase
 {
-    internal Task<JobRecord> ReportGenerationUnavailableAsync(ProjectArtifactLease lease, string jobId, CancellationToken token)
+    internal Task<JobRecord> ReportGenerationUnavailableAsync(ProjectArtifactLease lease, string jobId, string diagnosticCode, CancellationToken token)
     {
         lease.ValidateOwner(this);
+        JobValidation.Require(diagnosticCode is "worker.runtime.not_ready" or "worker.memory.insufficient", "job.input.invalid");
         return JobTransactionAsync(true, async (db, transaction) =>
         {
             lease.ValidateOwner(this); var job = await Jobs.GetAsync(db, transaction, jobId, token);
             JobValidation.Require(job.Input.SavedVoxCpmVoice != null,"job.transition.invalid");
             if (job.State != JobState.Queued || job.RequestedState != JobRequestedState.Run || job.ClaimToken != null
-                || job.DiagnosticCode == "worker.runtime.not_ready") return job;
-            var next = Advance(job with { DiagnosticCode = "worker.runtime.not_ready" }, DateTimeOffset.UtcNow);
+                || job.DiagnosticCode == diagnosticCode) return job;
+            var next = Advance(job with { DiagnosticCode = diagnosticCode }, DateTimeOffset.UtcNow);
             await WriteJobAsync(transaction, next, token); return next;
         }, token);
     }

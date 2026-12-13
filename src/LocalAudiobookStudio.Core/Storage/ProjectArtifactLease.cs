@@ -47,7 +47,9 @@ public sealed class ProjectArtifactLease : IAsyncDisposable
     public Task<JobRecord> ReportGenerationProgressAsync(GenerationUnitClaim claim, string phase, CancellationToken token)
         => project.ReportGenerationProgressAsync(this, claim, phase, token);
     public Task<JobRecord> ReportGenerationUnavailableAsync(string jobId, CancellationToken token)
-        => project.ReportGenerationUnavailableAsync(this, jobId, token);
+        => ReportGenerationUnavailableAsync(jobId, "worker.runtime.not_ready", token);
+    public Task<JobRecord> ReportGenerationUnavailableAsync(string jobId, string diagnosticCode, CancellationToken token)
+        => project.ReportGenerationUnavailableAsync(this, jobId, diagnosticCode, token);
     public Task<JobRecord> InterruptGenerationUnitAsync(GenerationUnitClaim claim, string code, CancellationToken token)
         => project.EndGenerationUnitAsync(this, claim, code, true, GenerationFailureDisposition.Terminal, token);
     /// <summary>

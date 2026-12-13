@@ -8,6 +8,8 @@ export function JobProgress({ job, pending, control, reuse, reuseDisabled }: { j
   const resume = ['paused', 'interrupted'].includes(job.state);
   const captured = job.voxCpmGeneration;
   const results = job.audioResults?.slice(0, 32) ?? [];
+  const queuedVox = job.state === 'queued' && ['voxcpm2-saved-adapter-cpu-v1', 'voxcpm2-saved-adapter-reference-cpu-v1', 'voxcpm2-saved-adapter-controls-cpu-v1'].includes(job.effectiveProfileId);
+  const waitingForMemory = queuedVox && job.diagnosticCode === 'worker.memory.insufficient';
   return <article className="job-progress" aria-label={job.kind === 'preview' ? 'Пробное задание' : 'Задание озвучивания'}>
     <div className="section-heading"><h3>{job.kind === 'preview' ? 'Проба голоса' : 'Озвучивание фрагментов'}</h3><span className="state-badge">{labels[job.state]}</span></div>
     {job.textTitle && <p>Текст: {job.textTitle}</p>}
@@ -15,9 +17,12 @@ export function JobProgress({ job, pending, control, reuse, reuseDisabled }: { j
     <p role="status">Готово: {job.completedUnits} из {job.totalUnits}</p>
     {job.totalUnits > 0 && <progress aria-label="Прогресс готовых фрагментов" value={job.completedUnits} max={job.totalUnits} />}
     {job.state === 'running' && <p className="subtle">Создаётся текущий фрагмент. Время зависит от компьютера; точный срок пока неизвестен.</p>}
-    {job.state === 'queued' && ['voxcpm2-saved-adapter-cpu-v1', 'voxcpm2-saved-adapter-reference-cpu-v1', 'voxcpm2-saved-adapter-controls-cpu-v1'].includes(job.effectiveProfileId) && job.diagnosticCode === 'worker.runtime.not_ready'
+    {queuedVox && job.diagnosticCode === 'worker.runtime.not_ready'
       ? <p className="notice warning">Движок выбранной модели VoxCPM2 сейчас недоступен. Проверьте его настройку или отмените задание. Студия продолжит его, когда движок снова станет готов; другой голос не подставляется.</p>
-      : job.diagnosticCode && <p className="notice error">{new ApiError(job.diagnosticCode).message}</p>}
+      : job.diagnosticCode && <p className={waitingForMemory ? 'notice warning' : 'notice error'}>
+        {waitingForMemory && <><span role="status">Задание ждёт освобождения памяти и продолжится автоматически.</span>{' '}</>}
+        {new ApiError(job.diagnosticCode).message}
+      </p>}
     {!terminal(job) && <div className="generation-actions">
       {pause && <button className="quiet" disabled={pending} onClick={() => void control(job, 'pause')}>Пауза</button>}
       {resume && <button disabled={pending} onClick={() => void control(job, 'resume')}>Продолжить задание</button>}

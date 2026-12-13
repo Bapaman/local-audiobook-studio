@@ -1,6 +1,6 @@
 import { useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode, type Ref } from 'react';
 import { bookWavHref, chaptersZipHref, maxWavFragments } from '../../api/bookDownload';
-import { StudioClient } from '../../api/client';
+import { ApiError, StudioClient } from '../../api/client';
 import type { JobSnapshot, SavedVoiceSelection, Segment, SnapshotResponse, TrainingReadiness, TrainingSnapshot, VoxCpmGenerationInfo, VoxCpmGenerationOptions, VoxCpmTrainingSnapshot } from '../../api/types';
 import { JobProgress } from './JobProgress';
 import { ReadyAudio } from './ReadyAudio';
@@ -42,7 +42,8 @@ function GenerationPanelContent({ current, textDocumentId, generation, busy, tra
     if (!previous) return;
     setSelectedModelId(`voxcpm:${previous.modelId}`); setOptions(previous.options); setSelectionKnown(true); setRestored(true);
   }, [selectionKnown, active, busy, generation.pending, generation.jobs, snapshot.id, voxVersions]);
-  const ready = (isVox ? generation.voxReadiness?.ready === true : generation.readiness?.ready) && !!snapshot.voiceAnchor && !!snapshot.textDocument;
+  const { voxReadiness, voxReadinessCheck } = generation;
+  const ready = (isVox ? voxReadiness?.ready === true : generation.readiness?.ready) && !!snapshot.voiceAnchor && !!snapshot.textDocument;
   const savedReady = !selectedModelId || (!!selectedModel && modelConfirmed && (isVox ? validVoxOptions(options) && referenceReady : trainingReadiness?.ready === true));
   const choiceDisabled = busy || generation.pending || submitting || active;
   const disabled = choiceDisabled || !ready || !savedReady;
@@ -99,9 +100,15 @@ function GenerationPanelContent({ current, textDocumentId, generation, busy, tra
       <p>{setup.message}</p>
       <button className="primary" type="button" onClick={setup.onClick}>{setup.label}</button>
     </div> : <>
-      {isVox
-        ? !generation.voxReadiness ? <p role="status">Проверяем движок синтеза VoxCPM2…</p>
-          : !generation.voxReadiness.ready && <p className="notice warning">Локальный движок синтеза VoxCPM2 пока недоступен. Проверьте его настройку.</p>
+      {isVox ? <>
+        {(!voxReadiness || voxReadinessCheck?.pending) && <p role="status">Проверяем движок синтеза VoxCPM2…</p>}
+        {voxReadiness && !voxReadiness.ready && <div className="notice warning">
+          <p>{voxReadiness.diagnosticCode === 'worker.memory.insufficient'
+            ? new ApiError(voxReadiness.diagnosticCode).message
+            : 'Локальный движок синтеза VoxCPM2 пока недоступен. Проверьте его настройку.'}</p>
+          {voxReadinessCheck && <button type="button" disabled={voxReadinessCheck.pending} onClick={voxReadinessCheck.retry}>Проверить снова</button>}
+        </div>}
+      </>
         : !generation.readiness ? <p role="status">Проверяем движок озвучивания…</p>
           : !generation.readiness.ready && <p className="notice warning">Движок озвучивания не настроен. Генерация станет доступна после установки и проверки локальной модели.</p>}
       {!snapshot.voiceAnchor && <p>Подтвердите голосовой фрагмент перед озвучиванием.</p>}

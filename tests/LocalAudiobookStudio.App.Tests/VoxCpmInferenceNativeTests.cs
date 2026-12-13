@@ -10,6 +10,55 @@ namespace LocalAudiobookStudio.App.Tests;
 public sealed class VoxCpmInferenceNativeTests
 {
     [Fact]
+    public async Task Readiness_reports_low_memory_before_inventory_and_rechecks_after_verification()
+    {
+        const ulong required = 16UL * 1024 * 1024 * 1024;
+        using var f = new VoxInferenceFixture();
+        var inventory = new VoxNativeInventory(f.Training);
+        var memory = new VoxNativeMemory(required - 1, required, required - 1, required, required);
+        var runtime = new VoxCpmInferenceRuntime(new(f.Training.Options, inventory), f.Scripts,
+            Path.Combine(AppContext.BaseDirectory, "locks", "voxcpm2-inference.lock.json"), memory);
+        var token = TestContext.Current.CancellationToken;
+
+        var initiallyLow = await runtime.GetReadinessAsync(token);
+        Assert.False(initiallyLow.Ready);
+        Assert.Equal("worker.memory.insufficient", initiallyLow.DiagnosticCode);
+        Assert.Equal(VoxCpmInferenceProfile.Id, initiallyLow.ProfileId);
+        Assert.Equal(0, inventory.Opened);
+
+        var lowAfterVerification = await runtime.GetReadinessAsync(token);
+        Assert.False(lowAfterVerification.Ready);
+        Assert.Equal("worker.memory.insufficient", lowAfterVerification.DiagnosticCode);
+        Assert.Equal(1, inventory.Opened);
+        Assert.Equal(1, inventory.Released);
+
+        var recovered = await runtime.GetReadinessAsync(token);
+        Assert.True(recovered.Ready);
+        Assert.Null(recovered.DiagnosticCode);
+        Assert.Equal(1, inventory.Opened);
+    }
+
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(true, 1)]
+    public async Task Identity_admission_reports_low_memory_before_or_after_inventory(bool initiallyEnough, int expectedScans)
+    {
+        const ulong required = 16UL * 1024 * 1024 * 1024;
+        using var f = new VoxInferenceFixture();
+        var inventory = new VoxNativeInventory(f.Training);
+        var memory = new VoxNativeMemory(initiallyEnough ? required : required - 1, required - 1);
+        var runtime = new VoxCpmInferenceRuntime(new(f.Training.Options, inventory), f.Scripts,
+            Path.Combine(AppContext.BaseDirectory, "locks", "voxcpm2-inference.lock.json"), memory);
+        var token = TestContext.Current.CancellationToken;
+
+        var error = await Assert.ThrowsAsync<WorkerClientException>(() => runtime.GetIdentityAsync(token));
+        Assert.Equal("worker.memory.insufficient", error.Code);
+        Assert.True(error.CleanupConfirmed);
+        Assert.Equal(expectedScans, inventory.Opened);
+        Assert.Equal(expectedScans, inventory.Released);
+    }
+
+    [Fact]
     public async Task Reference_decoder_cache_is_isolated_in_the_owned_attempt_with_long_path_support()
     {
         using var f = new VoxInferenceFixture(); f.UseReference();
@@ -28,7 +77,8 @@ public sealed class VoxCpmInferenceNativeTests
         using var f = new VoxInferenceFixture();
         var inventory = new VoxNativeInventory(f.Training);
         var training = new VoxCpmTrainingRuntime(f.Training.Options, inventory);
-        var runtime = new VoxCpmInferenceRuntime(training, f.Scripts, Path.Combine(AppContext.BaseDirectory, "locks", "voxcpm2-inference.lock.json"));
+        var runtime = new VoxCpmInferenceRuntime(training, f.Scripts,
+            Path.Combine(AppContext.BaseDirectory, "locks", "voxcpm2-inference.lock.json"), new VoxNativeMemory());
         _ = await runtime.GetIdentityAsync(TestContext.Current.CancellationToken);
         Assert.Equal(1, inventory.Opened);
         Assert.Equal(1, inventory.Released);
@@ -63,8 +113,10 @@ public sealed class VoxCpmInferenceNativeTests
         File.WriteAllText(Path.Combine(root,"extra.py"),"raise RuntimeError()");
         var training=new VoxCpmTrainingRuntime(f.Training.Options,new VoxNativeInventory(f.Training));
         Assert.True((await training.GetReadinessAsync(TestContext.Current.CancellationToken)).Ready);
-        var runtime=new VoxCpmInferenceRuntime(training,root,Path.Combine(AppContext.BaseDirectory,"locks","voxcpm2-inference.lock.json"));
-        Assert.False((await runtime.GetReadinessAsync(TestContext.Current.CancellationToken)).Ready);
+        var runtime=new VoxCpmInferenceRuntime(training,root,Path.Combine(AppContext.BaseDirectory,"locks","voxcpm2-inference.lock.json"), new VoxNativeMemory());
+        var readiness = await runtime.GetReadinessAsync(TestContext.Current.CancellationToken);
+        Assert.False(readiness.Ready);
+        Assert.Equal("worker.runtime.not_ready", readiness.DiagnosticCode);
     }
     [Theory]
     [InlineData("success")][InlineData("memory")][InlineData("recheck")][InlineData("reserve")]
@@ -77,7 +129,8 @@ public sealed class VoxCpmInferenceNativeTests
         deadline.CancelAfter(TimeSpan.FromSeconds(5));
         using var f = new VoxInferenceFixture(); var inventory = new VoxNativeInventory(f.Training);
         var runtime = new VoxCpmTrainingRuntime(f.Training.Options, inventory); var launcher = new VoxInferenceLauncher(f) { Fault = fault };
-        var inference = new VoxCpmInferenceRuntime(runtime, f.Scripts, Path.Combine(VoxCpmTrainingWorkerPinTests.Repository(),"eng","locks","voxcpm2-inference.lock.json"));
+        var inference = new VoxCpmInferenceRuntime(runtime, f.Scripts,
+            Path.Combine(VoxCpmTrainingWorkerPinTests.Repository(),"eng","locks","voxcpm2-inference.lock.json"), new VoxNativeMemory());
         var readings = fault switch { "memory" => new ulong[] { 17179869183 }, "recheck" => [17179869184,17179869183], "reserve" => [17179869184,17179869184,3221225471], _ => [] };
         await using var executor = new VoxCpmInferenceNativeExecutor(inference, launcher, new VoxNativeMemory(readings), fault == "deadline" ? new DeadlineClock() : null);
         if (fault == "success")

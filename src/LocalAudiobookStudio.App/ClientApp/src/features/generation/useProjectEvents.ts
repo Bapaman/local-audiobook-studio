@@ -4,13 +4,14 @@ import type { JobControl, JobKind, JobSnapshot, RuntimeReadiness, SavedVoiceSele
 
 export const generationHistoryLimit = 32;
 export const terminal = (job: JobSnapshot) => ['completed', 'failed', 'canceled'].includes(job.state);
-type Scope = { id: string; active: boolean; abort: AbortController; jobs: JobSnapshot[]; pending: boolean; retry?: { signature: string; key: string } };
+type Scope = { id: string; active: boolean; abort: AbortController; jobs: JobSnapshot[]; pending: boolean; refreshVoxReadiness: () => Promise<void>; retry?: { signature: string; key: string } };
+type VoxCheck = { projectId: string; readiness?: RuntimeReadiness; pending: boolean };
 
 export function useProjectEvents(client: StudioClient, projectId: string | undefined, installProject: (value: SnapshotResponse) => void) {
   const scope = useRef<Scope | undefined>(undefined);
   const [jobs, setJobs] = useState<JobSnapshot[]>([]);
   const [readiness, setReadiness] = useState<RuntimeReadiness>();
-  const [voxReadiness, setVoxReadiness] = useState<RuntimeReadiness>();
+  const [voxCheck, setVoxCheck] = useState<VoxCheck>();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const [connected, setConnected] = useState(false);
@@ -30,18 +31,22 @@ export function useProjectEvents(client: StudioClient, projectId: string | undef
   }
 
   useEffect(() => {
-    setJobs([]); setReadiness(undefined); setVoxReadiness(undefined); setError(''); setPending(false); setConnected(false);
+    setJobs([]); setReadiness(undefined); setVoxCheck(undefined); setError(''); setPending(false); setConnected(false);
     if (!projectId) { scope.current = undefined; return; }
-    const owner: Scope = { id: projectId, active: true, abort: new AbortController(), jobs: [], pending: false }; scope.current = owner;
+    const owner: Scope = { id: projectId, active: true, abort: new AbortController(), jobs: [], pending: false, refreshVoxReadiness }; scope.current = owner;
     let reading = false; let again = false; let checkingVox = false;
     async function refreshVoxReadiness() {
       if (checkingVox || !owner.active) return;
       checkingVox = true;
+      setVoxCheck(previous => ({ projectId: owner.id, pending: true, readiness: previous?.projectId === owner.id ? previous.readiness : undefined }));
       try {
         const value = await client.voxCpmReadiness(owner.abort.signal);
-        if (owner.active) setVoxReadiness({ ...value, ready: value.ready === true && value.diagnosticCode === null && ['voxcpm2-saved-adapter-cpu-v1', 'voxcpm2-saved-adapter-reference-cpu-v1', 'voxcpm2-saved-adapter-controls-cpu-v1'].includes(value.profileId) });
+        const ready = value.ready === true && value.diagnosticCode === null && ['voxcpm2-saved-adapter-cpu-v1', 'voxcpm2-saved-adapter-reference-cpu-v1', 'voxcpm2-saved-adapter-controls-cpu-v1'].includes(value.profileId);
+        if (owner.active) setVoxCheck({ projectId: owner.id, pending: false, readiness: { ...value, ready } });
       } catch {
-        if (owner.active) setVoxReadiness({ ready: false, experimental: true, diagnosticCode: 'worker.runtime.not_ready', profileId: 'voxcpm2-saved-adapter-controls-cpu-v1' });
+        if (owner.active) setVoxCheck({ projectId: owner.id, pending: false, readiness: {
+          ready: false, experimental: true, diagnosticCode: 'worker.runtime.not_ready', profileId: 'voxcpm2-saved-adapter-controls-cpu-v1',
+        } });
       } finally { checkingVox = false; }
     }
     async function refresh() {
@@ -95,11 +100,21 @@ export function useProjectEvents(client: StudioClient, projectId: string | undef
       } else { owner.retry = undefined; setError(new ApiError('request.invalid').message); }
     } finally { owner.pending = false; if (owner.active) setPending(false); }
   }
+  const currentVoxCheck = voxCheck?.projectId === projectId ? voxCheck : undefined;
   return {
-    jobs: jobs.filter(job => job.projectId === projectId), readiness, voxReadiness, pending, error, connected,
+    jobs: jobs.filter(job => job.projectId === projectId), readiness, voxReadiness: currentVoxCheck?.readiness, pending, error, connected,
+    voxReadinessCheck: {
+      pending: currentVoxCheck?.pending ?? false,
+      retry: () => {
+        const owner = scope.current;
+        if (owner?.active && owner.id === projectId) void owner.refreshVoxReadiness();
+      },
+    },
     enqueue: (kind: JobKind, ids: string[], etag: string, voice?: SavedVoiceSelection) => command(JSON.stringify([kind, ids, voice?.savedModelId ?? null, voice?.savedVoxCpmModelId ?? null, voice?.experimentalConfirmed ?? null,
       voice?.voxCpmOptions ? [voice.voxCpmOptions.seed, voice.voxCpmOptions.timesteps, voice.voxCpmOptions.cfg, voice.voxCpmOptions.tempoPercent, voice.voxCpmOptions.useReference, voice.voxCpmOptions.referenceClipId] : null]), (key, signal) => client.enqueue(projectId!, kind, ids, etag, key, voice, signal)),
     control: (job: JobSnapshot, intent: JobControl) => command(`${job.id}:${intent}`, (key, signal) => client.control(projectId!, job, intent, key, signal)),
   };
 }
-export type GenerationState = Omit<ReturnType<typeof useProjectEvents>, 'voxReadiness'> & { voxReadiness?: RuntimeReadiness };
+type ProjectEventState = ReturnType<typeof useProjectEvents>;
+export type GenerationState = Omit<ProjectEventState, 'voxReadiness' | 'voxReadinessCheck'>
+  & Partial<Pick<ProjectEventState, 'voxReadiness' | 'voxReadinessCheck'>>;

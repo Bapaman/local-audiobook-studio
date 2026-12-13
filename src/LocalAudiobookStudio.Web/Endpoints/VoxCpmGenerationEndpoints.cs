@@ -10,8 +10,11 @@ public static class VoxCpmGenerationEndpoints
 {
     public static IEndpointRouteBuilder MapVoxCpmGenerationEndpoints(this IEndpointRouteBuilder endpoints)
     {
-        endpoints.MapGet("/api/voxcpm-inference/readiness", async (HttpContext context, IVoxCpmInferenceRuntime runtime)
-            => Results.Ok(await runtime.GetReadinessAsync(context.RequestAborted)));
+        endpoints.MapGet("/api/voxcpm-inference/readiness", async (HttpContext context, IVoxCpmInferenceRuntime runtime) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            return Results.Ok(await runtime.GetReadinessAsync(context.RequestAborted));
+        });
         endpoints.MapGet("/api/projects/{id}/voxcpm-generation/models/{modelId}/references",
             async (HttpContext context, string id, string modelId, IStudioVoxCpmGenerationService generation)
                 => Results.Ok(await generation.GetReferencesAsync(id, modelId, context.RequestAborted)));

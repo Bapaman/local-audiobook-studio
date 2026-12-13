@@ -10,19 +10,25 @@ namespace LocalAudiobookStudio.Web.Tests;
 
 public sealed class VoxCpmGenerationEndpointTests
 {
-    [Fact]
-    public async Task Inference_readiness_reports_actual_inference_provider()
+    [Theory]
+    [InlineData(true, null)]
+    [InlineData(false, "worker.memory.insufficient")]
+    public async Task Inference_readiness_reports_current_state_without_caching(bool ready, string? diagnosticCode)
     {
-        await using var host = await ApiTestHost.StartAsync(configureServices: s => s.AddSingleton<IVoxCpmInferenceRuntime>(new InferenceRuntime()));
+        var readiness = new RuntimeReadiness(ready, true, diagnosticCode, "voxcpm2-saved-adapter-cpu-v1");
+        await using var host = await ApiTestHost.StartAsync(configureServices: s => s.AddSingleton<IVoxCpmInferenceRuntime>(new InferenceRuntime(readiness)));
         using var response = await host.SendAsync(HttpMethod.Get, "/api/voxcpm-inference/readiness");
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        var json = await ApiTestHost.JsonAsync(response); Assert.True(json.GetProperty("ready").GetBoolean());
+        Assert.True(response.Headers.CacheControl?.NoStore == true);
+        var json = await ApiTestHost.JsonAsync(response);
+        Assert.Equal(ready, json.GetProperty("ready").GetBoolean());
+        Assert.Equal(diagnosticCode, json.GetProperty("diagnosticCode").GetString());
         Assert.Equal("voxcpm2-saved-adapter-cpu-v1", json.GetProperty("profileId").GetString());
     }
-    private sealed class InferenceRuntime : IVoxCpmInferenceRuntime
+    private sealed class InferenceRuntime(RuntimeReadiness readiness) : IVoxCpmInferenceRuntime
     {
         public Task<RuntimeReadiness> GetReadinessAsync(CancellationToken token = default)
-            => Task.FromResult(new RuntimeReadiness(true, true, null, "voxcpm2-saved-adapter-cpu-v1"));
+            => Task.FromResult(readiness);
         public Task<VoxCpmInferenceIdentity> GetIdentityAsync(CancellationToken token) => throw new InvalidOperationException("Readiness must not admit identity");
     }
 

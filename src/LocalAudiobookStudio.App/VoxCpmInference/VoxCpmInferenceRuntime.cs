@@ -1,11 +1,14 @@
 using LocalAudiobookStudio.App.VoxCpmTraining;
 using LocalAudiobookStudio.Application.VoxCpmInference;
+using LocalAudiobookStudio.Application.VoxCpmTraining;
 using LocalAudiobookStudio.Application.Workers;
 
 namespace LocalAudiobookStudio.App.VoxCpmInference;
 
-internal sealed class VoxCpmInferenceRuntime(VoxCpmTrainingRuntime training, string? workerRoot = null, string? lockPath = null) : IVoxCpmInferenceRuntime
+internal sealed class VoxCpmInferenceRuntime(VoxCpmTrainingRuntime training, string? workerRoot = null, string? lockPath = null,
+    IVoxCpmTrainingMemoryReader? memory = null) : IVoxCpmInferenceRuntime
 {
+    private readonly IVoxCpmTrainingMemoryReader memoryReader = memory ?? new VoxCpmTrainingMemoryReader();
     internal VoxCpmTrainingRuntime Training { get; } = training;
     internal string WorkerRoot { get; } = workerRoot ?? Path.Combine(AppContext.BaseDirectory,"VoxCpmInferenceWorker");
     private string LockPath { get; } = lockPath ?? Path.Combine(AppContext.BaseDirectory,"locks","voxcpm2-inference.lock.json");
@@ -38,12 +41,26 @@ internal sealed class VoxCpmInferenceRuntime(VoxCpmTrainingRuntime training, str
         catch { scripts.Dispose(); throw new WorkerClientException("worker.runtime.not_ready",true); }
     }
     private static bool Within(string value,string root) => value.Equals(root,StringComparison.OrdinalIgnoreCase) || value.StartsWith(root+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase);
+
+    private void CheckMemory(CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        try { VoxCpmTrainingResourcePolicy.CheckPreflight(memoryReader.AvailableBytes()); }
+        catch (VoxCpmTrainingExecutionException error)
+        {
+            string code = error.Code == "voxcpm_training.memory.insufficient" ? "worker.memory.insufficient" : "worker.runtime.not_ready";
+            throw new WorkerClientException(code, true);
+        }
+    }
+
     public async Task<RuntimeReadiness> GetReadinessAsync(CancellationToken token=default)
     {
         try
         {
+            CheckMemory(token);
             using var scripts = await AcquireScriptsAsync(token);
             var available = await Training.GetReadinessAsync(token);
+            if (available.Ready) CheckMemory(token);
             return new(available.Ready,true,available.Ready ? null : "worker.runtime.not_ready",VoxCpmInferenceProfile.Id);
         }
         catch (WorkerClientException e) { return new(false,true,e.Code,VoxCpmInferenceProfile.Id); }
@@ -52,10 +69,14 @@ internal sealed class VoxCpmInferenceRuntime(VoxCpmTrainingRuntime training, str
     {
         try
         {
+            CheckMemory(token);
             using var scripts = await AcquireScriptsAsync(token);
-            return new(await Training.GetIdentityAsync(token),VoxCpmInferenceScripts.ImplementationSha256);
+            var identity = await Training.GetIdentityAsync(token);
+            CheckMemory(token);
+            return new(identity, VoxCpmInferenceScripts.ImplementationSha256);
         }
         catch (OperationCanceledException) { throw; }
+        catch (WorkerClientException) { throw; }
         catch { throw new WorkerClientException("worker.runtime.not_ready",true); }
     }
 }

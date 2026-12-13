@@ -1,9 +1,11 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text;
+using LocalAudiobookStudio.Application.VoxCpmInference;
 using LocalAudiobookStudio.Application.Workers;
 using LocalAudiobookStudio.Core.Jobs;
 using LocalAudiobookStudio.Core.Projects;
+using LocalAudiobookStudio.Core.Storage;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace LocalAudiobookStudio.Web.Tests;
@@ -198,6 +200,28 @@ public sealed class JobEndpointTests
         Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode); Assert.Equal("worker.runtime.not_ready", (await ApiTestHost.JsonAsync(response)).GetProperty("code").GetString());
     }
 
+    [Fact]
+    public async Task Vox_enqueue_reports_insufficient_memory_as_service_unavailable_without_creating_a_job()
+    {
+        await using var host = await ApiTestHost.StartAsync(configureServices: services =>
+            services.AddSingleton<IVoxCpmSavedVoiceResolver, LowMemoryVoxResolver>());
+        var input = await Prepare(host);
+        string route = $"/api/projects/{input.Id}/jobs";
+        using var response = await host.SendAsync(HttpMethod.Post, route, JsonContent.Create(new
+        {
+            kind = "preview",
+            segmentIds = new[] { input.Segment },
+            savedVoxCpmModelId = new string('4', 32),
+            experimentalConfirmed = true
+        }), input.ETag, "vox-memory");
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        Assert.Equal("worker.memory.insufficient", (await ApiTestHost.JsonAsync(response)).GetProperty("code").GetString());
+        using var list = await host.SendAsync(HttpMethod.Get, route);
+        Assert.Equal(HttpStatusCode.OK, list.StatusCode);
+        Assert.Empty((await ApiTestHost.JsonAsync(list)).EnumerateArray());
+    }
+
     [Theory] [InlineData("session", 401)] [InlineData("origin", 403)] [InlineData("csrf", 400)] [InlineData("host", 400)]
     public async Task Commands_use_existing_local_security_before_any_durable_job(string invalid, int status)
     {
@@ -241,6 +265,13 @@ public sealed class JobEndpointTests
     {
         public Task<RuntimeDescriptor> GetAsync(CancellationToken token) => Task.FromResult(new RuntimeDescriptor(
             new("voxcpm2-local-v1", "q8-f16-cpu", 70, 10, 2, 1, 42, false), new("", new string('1', 40), new string('2', 40), "", "", "")));
+    }
+    private sealed class LowMemoryVoxResolver : IVoxCpmSavedVoiceResolver
+    {
+        public Task<ResolvedVoxCpmSavedVoice> ResolveAsync(ProjectDatabase project, string modelId, CancellationToken token)
+            => throw new WorkerClientException("worker.memory.insufficient", true);
+        public Task<ResolvedVoxCpmSavedVoice> ResolveForExecutionAsync(ProjectDatabase project, VoxCpmSavedVoiceBinding binding, CancellationToken token)
+            => throw new NotSupportedException();
     }
     private sealed class UnsafeReadiness : IRuntimeReadiness
     {

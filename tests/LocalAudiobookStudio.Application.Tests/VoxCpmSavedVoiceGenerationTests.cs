@@ -42,18 +42,27 @@ public class VoxCpmSavedVoiceGenerationTests
         Assert.Equal("worker.runtime.not_ready",job.DiagnosticCode);
         Assert.Null(Assert.Single(await result.Jobs.ItemsAsync(jobId, Token)).Artifact);
     }
-    [Fact]
-    public async Task Inference_unavailable_reason_is_durable_not_repeated_and_clears_when_runtime_returns()
+    [Theory]
+    [InlineData("worker.runtime.not_ready", "worker.runtime.not_ready")]
+    [InlineData("worker.memory.insufficient", "worker.memory.insufficient")]
+    [InlineData("worker.output.invalid", "worker.runtime.not_ready")]
+    public async Task Inference_unavailable_reason_is_durable_not_repeated_and_clears_when_runtime_returns(string reported, string expected)
     {
         await using var f=await GenerationRunnerTests.Fixture.Create(preview:true);var old=await f.Job();
         await f.Jobs.RequestStateAsync(f.Id,old.Id,old.Revision,"cancel-original",JobControlCommand.Cancel,Token);
         var resolver=new VoxProductResolver();var access=new ProjectJobAccess(new(f.Box.Root),f.Box.Catalog(),new());
         var service=new StudioJobService(access,new NeverLegacyDescriptor(),voxSavedVoices:resolver);
         var job=await service.EnqueueAsync(f.Id,f.Prepared.Revision,"vox-unavailable",new(JobKind.Preview,[f.Prepared.Segments[0].Id],ExperimentalConfirmed:true,SavedVoxCpmModelId:new('4',32)),Token);
-        var runtime=new VoxProductRuntime{Ready=false};var native=new VoxProductExecutor();
+        var runtime=new VoxProductRuntime{Ready=false,UnavailableDiagnostic=reported};var native=new VoxProductExecutor();
         f.Runner=new(access,new(),f.Workers,TimeProvider.System,voxRuntime:runtime,voxSavedVoices:resolver,voxExecutor:native);
         Assert.False(await f.Runner.RunNextAsync(Token,false));var waiting=await service.GetAsync(f.Id,job.Id,Token);
-        Assert.Equal(JobState.Queued,waiting.State);Assert.Equal("worker.runtime.not_ready",waiting.DiagnosticCode);Assert.Equal(0,native.Calls);
+        Assert.Equal(JobState.Queued,waiting.State);Assert.Equal(expected,waiting.DiagnosticCode);Assert.Equal(0,native.Calls);
+        Assert.Equal(job.Revision + 1, waiting.Revision);
+        await using (var db = await f.Open())
+        {
+            Assert.Null((await db.Jobs.GetAsync(job.Id, Token)).ClaimToken);
+            Assert.Null(Assert.Single(await db.Jobs.ItemsAsync(job.Id, Token)).AttemptId);
+        }
         Assert.False(await f.Runner.RunNextAsync(Token,false));Assert.Equal(waiting.Revision,(await service.GetAsync(f.Id,job.Id,Token)).Revision);
         runtime.Ready=true;Assert.True(await f.Runner.RunNextAsync(Token,false));var complete=await service.GetAsync(f.Id,job.Id,Token);
         Assert.Equal(JobState.Completed,complete.State);Assert.Null(complete.DiagnosticCode);Assert.Equal(1,native.Calls);Assert.Null(f.Workers.LastCommand);
@@ -116,7 +125,8 @@ internal sealed class NeverLegacyDescriptor:IRuntimeDescriptor
 internal sealed class VoxProductRuntime:IVoxCpmInferenceRuntime
 {
     internal bool Ready=true;internal int Calls;
-    public Task<RuntimeReadiness> GetReadinessAsync(CancellationToken token=default){Calls++;return Task.FromResult(new RuntimeReadiness(Ready,true,Ready?null:"worker.runtime.not_ready",VoxCpmInferenceProfile.Id));}
+    internal string UnavailableDiagnostic = "worker.runtime.not_ready";
+    public Task<RuntimeReadiness> GetReadinessAsync(CancellationToken token=default){Calls++;return Task.FromResult(new RuntimeReadiness(Ready,true,Ready?null:UnavailableDiagnostic,VoxCpmInferenceProfile.Id));}
     public Task<VoxCpmInferenceIdentity> GetIdentityAsync(CancellationToken token)=>throw new InvalidOperationException("Resolver owns capture");
 }
 internal sealed class VoxProductResolver:IVoxCpmSavedVoiceResolver

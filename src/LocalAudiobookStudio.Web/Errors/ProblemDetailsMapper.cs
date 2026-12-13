@@ -131,7 +131,7 @@ public sealed class ProblemDetailsMapper(RequestDelegate next)
         "training.active" or "training.exists" or "training.transition.invalid" or "training.idempotency.conflict" or "training.source.changed" or "training.state.limit" => (409, code),
         "training.busy" => (409, "storage.busy"),
         "project.unavailable" or "artifact.missing" or "text.segment.missing" or "text.document.missing" or "job.missing" => (404, code),
-        "worker.runtime.not_ready" => (503, code),
+        "worker.runtime.not_ready" or "worker.memory.insufficient" => (503, code),
         "voice.recording.too_large" or "text.too_large" or "text.project_limit" => (413, code),
         "project.idempotency.conflict" or "voice.recording.exists" or "voice.exists" or "text.exists" or "text.reimport_required" or "job.active"
             or "text.idempotency.conflict" or "job.idempotency.conflict" or "job.input_changed" or "job.transition.invalid" => (409, code),

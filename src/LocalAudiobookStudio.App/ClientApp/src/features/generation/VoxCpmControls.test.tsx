@@ -20,6 +20,8 @@ const vox: VoxCpmTrainingSnapshot = { id: 'train1', projectId: 'book1', revision
   nextRetainedOrdinal: 1, nextClipId: clip, targetCompletedEpochs: 2, executionId: 'execution1', canResume: true, qualityEstablished: false,
   diagnosticCode: null, createdUtc: '', updatedUtc: '', models: [model, otherModel].map(id => ({ id, trainingId: 'train1', corpusVersionId: 'version1', manifestSha256: 'hash', globalStep: 29, completedEpochs: 1, createdUtc: '' })) };
 const runtime = { ready: true, experimental: true, diagnosticCode: null, profileId: 'voxcpm2-saved-adapter-cpu-v1' };
+const lowMemory = { ...runtime, ready: false, diagnosticCode: 'worker.memory.insufficient' };
+const memoryMessage = 'Для озвучивания нужно не менее 16 ГиБ свободной оперативной памяти. Освободите память перед новой пробой.';
 const catalog = (id = model, idClip = clip) => ({ modelId: id, corpusVersionId: 'version1', defaultClipId: idClip, clips: [{ id: idClip, trainingOrdinal: 0, seconds: 12, text: 'Подтверждённый текст.' }] });
 const generation = () => ({ jobs: [] as JobSnapshot[], readiness: { ...runtime, profileId: 'q8-f16-cpu' }, voxReadiness: runtime, pending: false, error: '', connected: true, enqueue: vi.fn().mockResolvedValue(undefined), control: vi.fn().mockResolvedValue(undefined) });
 const successfulJob = (change: Partial<JobSnapshot> = {}): JobSnapshot => ({ id: 'accepted1', projectId: 'book1', kind: 'preview', state: 'completed', requestedState: 'run', phase: 'completed',
@@ -40,7 +42,7 @@ beforeEach(() => { localStorage.clear(); serveReferences(); });
 afterEach(() => { localStorage.clear(); });
 
 it.each([
-  ['worker.memory.insufficient', 'Для озвучивания нужно не менее 16 ГиБ свободной оперативной памяти. Освободите память перед новой пробой.'],
+  [lowMemory.diagnosticCode, memoryMessage],
   ['worker.memory.reserve', 'Озвучивание остановлено, чтобы оставить память системе. Готовые результаты сохранены.'],
   ['worker.memory.policy', 'Не удалось подтвердить ограничения памяти и процессора. Озвучивание остановлено.'],
 ])('shows the actionable synthesis resource error %s in job history', (diagnosticCode, message) => {
@@ -49,6 +51,15 @@ it.each([
     inputHash: 'hash', effectiveProfileId: 'voxcpm2-saved-adapter-controls-cpu-v1' };
   render(<JobProgress job={job} pending={false} control={vi.fn()} />);
   expect(screen.getByText(message)).toBeVisible();
+});
+
+it('explains that a queued VoxCPM2 job waits for free memory and continues automatically', () => {
+  const job = successfulJob({ state: 'queued', phase: 'queued', completedUnits: 0, completedUtc: null,
+    diagnosticCode: lowMemory.diagnosticCode, audioResults: null });
+  render(<JobProgress job={job} pending={false} control={vi.fn()} />);
+  expect(screen.getByText(memoryMessage)).toBeVisible();
+  expect(screen.getByText('Задание ждёт освобождения памяти и продолжится автоматически.')).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Отменить задание' })).toBeEnabled();
 });
 
 it('shows defaults, approved audio, edits engine/export controls and sends captured options', async () => {
@@ -182,6 +193,83 @@ it('uses actual inference readiness independently and preserves ready GGUF refre
   expect(result.current.readiness?.ready).toBe(true); expect(result.current.voxReadiness?.ready).toBe(false);
 });
 const newClient = new StudioClient();
+
+it('rechecks only VoxCPM2 after low memory and enables the confirmed voice when ready', async () => {
+  const paths: string[] = [];
+  let releaseReadiness!: (response: Response) => void;
+  const retryResponse = new Promise<Response>(resolve => { releaseReadiness = resolve; });
+  let voxRequests = 0;
+  vi.stubGlobal('fetch', async (path: string) => {
+    paths.push(path);
+    if (path === '/api/voxcpm-inference/readiness')
+      return ++voxRequests === 1 ? Response.json(lowMemory) : retryResponse;
+    if (path.endsWith('/references')) return Response.json(catalog());
+    if (path.endsWith('/jobs')) return Response.json([]);
+    if (path === '/api/runtime/readiness') return Response.json({ ...runtime, profileId: 'q8-f16-cpu' });
+    if (path === '/api/projects/book1') return Response.json(current.snapshot, { headers: { ETag: '"2"' } });
+    throw new Error(`Unexpected request ${path}`);
+  });
+  const client = new StudioClient(), install = vi.fn();
+  function Panel() {
+    const state = useProjectEvents(client, 'book1', install);
+    return <GenerationPanel current={current} generation={state} busy={false} voxTraining={vox} client={client} />;
+  }
+  render(<Panel />);
+  expect(screen.queryByText(memoryMessage)).not.toBeInTheDocument();
+  const user = await select();
+  expect(await screen.findByText(memoryMessage)).toBeVisible();
+  expect(screen.queryByText(/Локальный движок синтеза VoxCPM2 пока недоступен/)).not.toBeInTheDocument();
+  await user.click(screen.getByLabelText(/Подтверждаю экспериментальное применение/));
+  const preview = screen.getByRole('button', { name: 'Проба голоса' });
+  expect(preview).toBeDisabled();
+
+  const retry = screen.getByRole('button', { name: 'Проверить снова' });
+  const firstRetry = paths.length;
+  await user.dblClick(retry);
+  expect(paths.slice(firstRetry)).toEqual(['/api/voxcpm-inference/readiness']);
+  expect(retry).toBeDisabled();
+  expect(screen.getByText('Проверяем движок синтеза VoxCPM2…')).toHaveAttribute('role', 'status');
+  expect(preview).toBeDisabled();
+
+  await act(async () => { releaseReadiness(Response.json(runtime)); });
+  expect(screen.queryByText(memoryMessage)).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Проверить снова' })).not.toBeInTheDocument();
+  expect(preview).toBeEnabled();
+});
+
+it('coalesces overlapping VoxCPM2 rechecks and discards a late response after changing project', async () => {
+  let voxRequests = 0;
+  let retrySignal: AbortSignal | undefined;
+  let resolveRetry!: (response: Response) => void;
+  const retryResponse = new Promise<Response>(resolve => { resolveRetry = resolve; });
+  vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
+    if (path === '/api/voxcpm-inference/readiness') {
+      if (++voxRequests === 1) return Response.json(lowMemory);
+      if (voxRequests === 2) { retrySignal = init?.signal ?? undefined; return retryResponse; }
+      return Response.json(runtime);
+    }
+    if (path.endsWith('/jobs')) return Response.json([]);
+    if (path === '/api/runtime/readiness') return Response.json({ ...runtime, profileId: 'q8-f16-cpu' });
+    return Response.json({ ...current.snapshot, id: path.endsWith('book2') ? 'book2' : 'book1' }, { headers: { ETag: '"2"' } });
+  });
+  const client = new StudioClient(), install = vi.fn();
+  const { result, rerender } = renderHook(projectId => useProjectEvents(client, projectId, install), { initialProps: 'book1' });
+  await waitFor(() => expect(result.current.voxReadiness?.diagnosticCode).toBe(lowMemory.diagnosticCode));
+  act(() => {
+    result.current.voxReadinessCheck.retry();
+    result.current.voxReadinessCheck.retry();
+  });
+  expect(voxRequests).toBe(2);
+  expect(result.current.voxReadinessCheck.pending).toBe(true);
+
+  rerender('book2');
+  expect(retrySignal?.aborted).toBe(true);
+  await waitFor(() => expect(result.current.voxReadiness?.ready).toBe(true));
+  await act(async () => { resolveRetry(Response.json(lowMemory)); });
+  expect(result.current.voxReadiness?.ready).toBe(true);
+  expect(result.current.voxReadinessCheck.pending).toBe(false);
+  expect(voxRequests).toBe(3);
+});
 
 it('retains captured history/audio after refresh and reuses captured options/model without consent', async () => {
   const captured = { ...defaults, seed: 99, tempoPercent: 85, referenceClipId: clip };

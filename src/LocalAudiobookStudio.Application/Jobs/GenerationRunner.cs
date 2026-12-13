@@ -119,7 +119,13 @@ public sealed class GenerationRunner(ProjectJobAccess access, ProjectService cor
                     {
                         if (voxRuntime != null) voxReady ??= await voxRuntime.GetReadinessAsync(token);
                         if (voxReady is not { Ready: true, DiagnosticCode: null, ProfileId: VoxCpmInferenceProfile.Id })
-                        { await lease.ReportGenerationUnavailableAsync(queued.Id, token); continue; }
+                        {
+                            if (voxReady is { Ready: false, DiagnosticCode: "worker.memory.insufficient", ProfileId: VoxCpmInferenceProfile.Id })
+                                await lease.ReportGenerationUnavailableAsync(queued.Id, voxReady.DiagnosticCode, token);
+                            else
+                                await lease.ReportGenerationUnavailableAsync(queued.Id, token);
+                            continue;
+                        }
                     }
                     else if (!legacyReady) continue;
                     job = queued; break;
