@@ -164,7 +164,7 @@ function GenerationSelection({ ref, segments, disabled, choiceDisabled, enqueue 
 }) {
   const selection = useRef<HTMLFieldSetElement>(null);
   const settings = useRef<HTMLDetailsElement>(null);
-  const [chosen, setChosen] = useState<Set<string> | 'without-audio'>(() => new Set(segments.map(segment => segment.id)));
+  const [chosen, setChosen] = useState<Set<string> | 'without-audio'>('without-audio');
   const missingIds = segments.filter(segment => !segment.outputArtifactId).map(segment => segment.id);
   const selected = chosen === 'without-audio' ? new Set(missingIds) : chosen;
   const ids = segments.filter(segment => selected.has(segment.id)).map(segment => segment.id);
@@ -191,8 +191,10 @@ function GenerationSelection({ ref, segments, disabled, choiceDisabled, enqueue 
   return <>
     <div className="generation-actions"><button disabled={disabled || !previewId} onClick={() => void enqueue('preview', [previewId!])}>Проба голоса</button>
       <button className="primary" disabled={disabled || !ids.length} onClick={() => void enqueue('generation', ids)}>Озвучить выбранные фрагменты</button></div>
+    {segments.length > 0 && missingIds.length === 0 && ids.length === 0 &&
+      <p className="subtle">Все фрагменты уже озвучены. Для новой записи выберите нужные фрагменты.</p>}
     {segments.length > 0 && <details className="generation-fragments" ref={settings}>
-      <summary>Выбор фрагментов <span className="subtle">· {ids.length} из {segments.length}</span></summary>
+      <summary>Выбор фрагментов <span className="subtle">· {ids.length} из {segments.length}{chosen === 'without-audio' && missingIds.length < segments.length ? ' · без аудио' : ''}</span></summary>
       <label htmlFor="preview-segment">Фрагмент для пробы</label><select id="preview-segment" value={previewId ?? ''} onChange={event => setPreview(event.target.value)} disabled={choiceDisabled}>
         {segments.map((segment, index) => <option key={segment.id} value={segment.id}>Фрагмент {index + 1}</option>)}
       </select>

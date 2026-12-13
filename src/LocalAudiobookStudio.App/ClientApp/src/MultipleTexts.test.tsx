@@ -736,8 +736,11 @@ describe('Multiple saved texts', () => {
     expect(screen.getByLabelText('Текст фрагмента 1')).toHaveValue(second.originalText);
     await show(user, 'Озвучивание');
     await user.click(screen.getByText('Выбор фрагментов'));
-    expect(within(screen.getByRole('group', { name: 'Фрагменты для озвучивания' })).getByRole('checkbox')).toBeChecked();
+    const finishedFragment = within(screen.getByRole('group', { name: 'Фрагменты для озвучивания' })).getByRole('checkbox');
+    expect(finishedFragment).not.toBeChecked();
+    await user.click(finishedFragment);
     await update({ ...multiple, revision: 4 }); expect(screen.getByLabelText('Текст для озвучивания')).toHaveValue(secondId);
+    expect(finishedFragment).toBeChecked();
     expect(screen.getByRole('link', { name: /Скачать выбранный текст/ })).toHaveAttribute('href', `/api/projects/book1/book.wav?revision=4&textDocumentId=${secondId}`);
     await user.click(screen.getByRole('button', { name: 'Озвучить выбранные фрагменты' })); const command = calls.find(call => call.path.endsWith('/jobs') && call.init?.method === 'POST')!;
     expect(JSON.parse(command.init!.body as string)).toEqual({ kind: 'generation', segmentIds: ['s2'], savedModelId: 'saved1', experimentalConfirmed: true }); expect(new Headers(command.init?.headers).get('If-Match')).toBe('"4"');

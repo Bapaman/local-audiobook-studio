@@ -61,7 +61,7 @@ const emit = async (type = 'job', source = TestEventSource.instances.at(-1)!) =>
 const deferred = <T,>() => { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; };
 
 describe('Persistent generation interface', () => {
-  it('selects only fragments without audio and follows newly accepted audio before enqueueing', async () => {
+  it('defaults to fragments without audio and follows newly accepted audio before enqueueing', async () => {
     let snapshot: ProjectSnapshot = { ...project, segments: project.segments.map(item => ({
       ...item, outputArtifactId: item.id === 's1' ? 'audio1' : null,
     })) };
@@ -78,7 +78,6 @@ describe('Persistent generation interface', () => {
     const third = within(selection).getByRole('checkbox', { name: 'Фрагмент 3' });
     const missing = within(selection).getByRole('button', { name: 'Выбрать без аудио' });
 
-    await user.click(missing);
     expect(first).not.toBeChecked();
     expect(second).toBeChecked();
     expect(third).toBeChecked();
@@ -97,6 +96,26 @@ describe('Persistent generation interface', () => {
     const command = calls.find(call => call.init?.method === 'POST' && call.path.endsWith('/jobs'))!;
     expect(JSON.parse(command.init!.body as string)).toEqual({ kind: 'generation', segmentIds: ['s2'] });
     expect(new Headers(command.init?.headers).get('If-Match')).toBe('"3"');
+  });
+
+  it('requires an explicit selection to revoice completed audio and still offers a preview', async () => {
+    const snapshot = { ...project, segments: [{ ...project.segments[0], outputArtifactId: 'audio1' }] };
+    const { user, calls } = await open({
+      'POST /api/projects/book1/jobs': () => ({ body: { ...job, state: 'queued', totalUnits: 1 }, status: 202, etag: '"3"' }),
+    }, snapshot);
+    const generate = screen.getByRole('button', { name: 'Озвучить выбранные фрагменты' });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Проба голоса' })).toBeEnabled());
+    expect(generate).toBeDisabled();
+    expect(screen.getByText('Все фрагменты уже озвучены. Для новой записи выберите нужные фрагменты.')).toBeVisible();
+    await user.click(screen.getByText('Выбор фрагментов'));
+    const fragment = screen.getByRole('checkbox', { name: 'Фрагмент 1' });
+    expect(fragment).not.toBeChecked();
+    await user.click(fragment);
+    expect(generate).toBeEnabled();
+    expect(calls.some(call => call.init?.method === 'POST' && call.path.endsWith('/jobs'))).toBe(false);
+    await user.click(generate);
+    const command = calls.find(call => call.init?.method === 'POST' && call.path.endsWith('/jobs'))!;
+    expect(JSON.parse(command.init!.body as string)).toEqual({ kind: 'generation', segmentIds: ['s1'] });
   });
 
   it('keeps active controls visible, opens older jobs on demand, and shows a job after it finishes', async () => {
