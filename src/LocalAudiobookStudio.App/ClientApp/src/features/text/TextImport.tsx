@@ -6,6 +6,7 @@ import { multipart } from '../../api/client';
 export function TextImport({ snapshot, busy, mutate, dirty = false }: { snapshot: ProjectSnapshot; busy: boolean; mutate: Mutation; dirty?: boolean }) {
   const [mode, setMode] = useState('paste'); const [text, setText] = useState(''); const [file, setFile] = useState<File>();
   const [splitChapters, setSplitChapters] = useState(false);
+  const [spellChapterNumbers, setSpellChapterNumbers] = useState(false);
   const [displayName, setDisplayName] = useState(''); const [appendOpen, setAppendOpen] = useState(false); const [fileVersion, setFileVersion] = useState(0);
   const intent = useRef<string | undefined>(undefined);
   const append = !!snapshot.textDocument;
@@ -14,7 +15,9 @@ export function TextImport({ snapshot, busy, mutate, dirty = false }: { snapshot
   const blocked = busy || dirty;
   const atLimit = (snapshot.textDocuments?.length ?? (append ? 1 : 0)) >= 32;
   useEffect(() => {
-    if (!hadDocument.current && append) { setText(''); setFile(undefined); setSplitChapters(false); setFileVersion(version => version + 1); }
+    if (!hadDocument.current && append) {
+      setText(''); setFile(undefined); setSplitChapters(false); setSpellChapterNumbers(false); setFileVersion(version => version + 1);
+    }
     hadDocument.current = append;
   }, [append]);
   useEffect(() => {
@@ -28,7 +31,11 @@ export function TextImport({ snapshot, busy, mutate, dirty = false }: { snapshot
     const title = append ? displayName.trim() || (mode === 'file' ? file?.name : undefined) || 'Текст книги' : mode === 'file' ? file?.name || 'Текст книги' : 'Текст книги';
     if (mode === 'file' && !file || mode === 'paste' && !text.trim()) return;
     if (append) intent.current ??= crypto.randomUUID().replaceAll('-', '');
-    const metadata = { ...(append ? { textId: intent.current } : {}), displayName: title, ...(bookImport ? { splitChapters: true } : {}) };
+    const metadata = {
+      ...(append ? { textId: intent.current } : {}),
+      displayName: title,
+      ...(bookImport ? { splitChapters: true, ...(spellChapterNumbers ? { spellChapterNumbers: true } : {}) } : {}),
+    };
     const suffix = `/text/${append ? 'append/' : ''}${mode === 'paste' ? 'paste' : 'file'}`;
     void mutate(suffix, mode === 'paste' ? { ...metadata, text } : multipart(metadata, file!));
   }
@@ -48,6 +55,11 @@ export function TextImport({ snapshot, busy, mutate, dirty = false }: { snapshot
             Разделить по заголовкам глав
           </label>
           <p className="subtle" id="chapter-import-hint">Заголовки на отдельных строках. Подойдут «Глава 1» и «Глава IV — Часы».</p>
+          {bookImport && <label className="check-label">
+            <input type="checkbox" checked={spellChapterNumbers} disabled={blocked}
+              onChange={event => setSpellChapterNumbers(event.target.checked)} />
+            Читать номера глав словами
+          </label>}
         </>}
         <p className="subtle">TXT до 16 МиБ · Вставка до 8 000 000 символов UTF-16</p>
         {append && <p className="subtle">Для нового текста будет использован тот же голос.</p>}

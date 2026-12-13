@@ -609,11 +609,12 @@ describe('Multiple saved texts', () => {
     await show(user, 'Тексты');
     await user.click(screen.getByRole('button', { name: 'Добавить новый текст' })); expect(screen.getByLabelText('Текст книги')).toHaveValue('');
   });
-  it('sends a book split only when requested and keeps the file for a corrected retry', async () => {
+  it('sends spoken chapter numbers only for an opted-in book split and keeps the draft on failure', async () => {
     const { user, calls } = await open({ ...single, revision: 1, textDocument: null, segments: [] }, {
       'POST /api/projects/book1/text/file': async init => (await (init!.body as Blob).text()).includes('"splitChapters":true')
         ? { body: { code: 'text.chapters.not_found' }, status: 400 }
         : { body: single, etag: '"2"' },
+      'POST /api/projects/book1/text/paste': () => ({ body: { code: 'request.invalid' }, status: 400 }),
     }, true);
     await show(user, 'Тексты');
     await user.click(screen.getByLabelText('Файл TXT'));
@@ -621,21 +622,46 @@ describe('Multiple saved texts', () => {
     const input = screen.getByLabelText<HTMLInputElement>('Текстовый файл TXT');
     await user.upload(input, file);
     const split = screen.getByRole('checkbox', { name: 'Разделить по заголовкам глав' });
+    const spellNumbers = () => screen.queryByRole('checkbox', { name: 'Читать номера глав словами' });
     expect(split).not.toBeChecked();
+    expect(spellNumbers()).not.toBeInTheDocument();
     await user.click(split);
+    expect(spellNumbers()).not.toBeChecked();
     await user.click(screen.getByRole('button', { name: 'Импортировать книгу' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Нужны хотя бы два заголовка глав');
     expect(input.files?.[0]).toBe(file);
-    await user.click(split);
+
+    await user.click(screen.getByRole('checkbox', { name: 'Читать номера глав словами' }));
+    await user.click(screen.getByRole('button', { name: 'Импортировать книгу' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Нужны хотя бы два заголовка глав');
+    expect(input.files?.[0]).toBe(file);
+    expect(spellNumbers()).toBeChecked();
+
+    await user.click(screen.getByLabelText('Вставить текст'));
+    expect(spellNumbers()).not.toBeInTheDocument();
+    await user.type(screen.getByLabelText('Текст книги'), 'Глава IV');
+    await user.click(screen.getByRole('button', { name: 'Импортировать текст' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Не удалось принять данные');
+    const paste = calls.find(call => call.path.endsWith('/text/paste'))!;
+    expect(JSON.parse(paste.init!.body as string)).toEqual({ displayName: 'Текст книги', text: 'Глава IV' });
+
+    await user.click(screen.getByLabelText('Файл TXT'));
+    await user.upload(screen.getByLabelText('Текстовый файл TXT'), file);
+    await user.click(screen.getByRole('checkbox', { name: 'Разделить по заголовкам глав' }));
+    expect(spellNumbers()).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Импортировать текст' }));
     await screen.findByTitle('Версия 2');
     const uploads = await Promise.all(calls.filter(call => call.path.endsWith('/text/file')).map(call => (call.init!.body as Blob).text()));
-    expect(uploads).toHaveLength(2);
-    expect(uploads[0]).toContain('"splitChapters":true');
-    expect(uploads[1]).not.toContain('splitChapters');
+    const metadata = uploads.map(body => JSON.parse(body.split('Content-Type: application/json\r\n\r\n')[1].split('\r\n--')[0]));
+    expect(metadata).toEqual([
+      { displayName: 'book.txt', splitChapters: true },
+      { displayName: 'book.txt', splitChapters: true, spellChapterNumbers: true },
+      { displayName: 'book.txt' },
+    ]);
     expect(uploads.every(body => body.includes('Глава 1\nЁжик читает.'))).toBe(true);
     await user.click(screen.getByRole('button', { name: 'Добавить новый текст' }));
     expect(screen.queryByRole('checkbox', { name: 'Разделить по заголовкам глав' })).not.toBeInTheDocument();
+    expect(spellNumbers()).not.toBeInTheDocument();
     expect(screen.getByLabelText<HTMLInputElement>('Текстовый файл TXT').files).toHaveLength(0);
   });
   it('starts an imported book at its first chapter', async () => {

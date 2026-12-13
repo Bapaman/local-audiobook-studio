@@ -2,6 +2,7 @@ using LocalAudiobookStudio.Application.Models;
 using LocalAudiobookStudio.Application.Projects;
 using LocalAudiobookStudio.Application.Text;
 using LocalAudiobookStudio.Core.Text;
+using LocalAudiobookStudio.Web.Errors;
 using LocalAudiobookStudio.Web.Uploads;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -32,8 +33,11 @@ public static class TextEndpoints
             var upload = await MultipartUploadReader.ReadAsync<FileMetadata>(context, TextImportService.MaximumFileBytes);
             using (upload.Content)
             {
+                if (upload.Metadata.SpellChapterNumbers && !upload.Metadata.SplitChapters)
+                    throw new ApiException(400, "request.invalid");
                 var snapshot = upload.Metadata.SplitChapters
-                    ? await text.ImportBookFileAsync(id, revision, upload.Metadata.DisplayName, upload.Content, context.RequestAborted)
+                    ? await text.ImportBookFileAsync(id, revision, upload.Metadata.DisplayName, upload.Content,
+                        upload.Metadata.SpellChapterNumbers, context.RequestAborted)
                     : await text.ImportFileAsync(id, revision, upload.Metadata.DisplayName, upload.Content, context.RequestAborted);
                 return ApiRequest.Snapshot(context, snapshot);
             }
@@ -65,6 +69,6 @@ public static class TextEndpoints
         return endpoints;
     }
 
-    private sealed record FileMetadata(string DisplayName, bool SplitChapters = false);
+    private sealed record FileMetadata(string DisplayName, bool SplitChapters = false, bool SpellChapterNumbers = false);
     private sealed record AppendFileMetadata(string DisplayName, string TextId);
 }

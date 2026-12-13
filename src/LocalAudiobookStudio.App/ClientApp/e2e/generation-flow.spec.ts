@@ -245,7 +245,7 @@ test('production UI previews, plays, keeps running without a tab and controls sa
   expect(foreign).toEqual([]); expect(violations).toEqual([]); expect(errors).toEqual([]);
 });
 
-test('imports a TXT book by headings and preserves the chapter order after correcting a number', async ({ page, context, generationHost }, testInfo) => {
+test('spells chapter numbers during TXT book import and preserves the chapter order after a spoken edit', async ({ page, context, generationHost }, testInfo) => {
   const title = 'Импорт книги по главам';
   await prepareVoice(page, generationHost, title, 60);
   await page.setViewportSize({ width: 390, height: 844 });
@@ -256,12 +256,14 @@ test('imports a TXT book by headings and preserves the chapter order after corre
     buffer: Buffer.from('\ufeffГлава 1\r\nЛида открыла окно.\r\nГлава IV\r\nВо дворе загорелся фонарь.'),
   });
   await page.getByRole('checkbox', { name: 'Разделить по заголовкам глав' }).check();
+  await page.getByRole('checkbox', { name: 'Читать номера глав словами', exact: true }).check();
   await page.getByRole('button', { name: 'Импортировать книгу', exact: true }).screenshot({ path: testInfo.outputPath('txt-import-submit.png') });
   await page.getByRole('button', { name: 'Импортировать книгу', exact: true }).click();
   const texts = page.getByRole('region', { name: 'Тексты этого голоса' });
   await expect(texts.getByRole('button', { name: 'Глава 1', exact: true })).toHaveAttribute('aria-current', 'true');
   await expect(texts.getByRole('button', { name: 'Глава IV', exact: true })).toBeVisible();
   await expect(texts.getByText('Озвучено 0 из 4 фрагментов')).toBeVisible();
+  await expect(page.getByLabel('Текст фрагмента 1', { exact: true })).toHaveValue('Глава первая.');
 
   const reopened = await context.newPage();
   await reopened.goto(new URL(generationHost).origin);

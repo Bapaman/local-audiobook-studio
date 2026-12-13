@@ -11,6 +11,8 @@ public interface IStudioTextService
 {
     Task<ProjectSnapshotDto> ImportFileAsync(string projectId, long expectedRevision, string fileName, Stream content, CancellationToken cancellationToken = default);
     Task<ProjectSnapshotDto> ImportBookFileAsync(string projectId, long expectedRevision, string fileName, Stream content, CancellationToken cancellationToken = default);
+    Task<ProjectSnapshotDto> ImportBookFileAsync(string projectId, long expectedRevision, string fileName, Stream content,
+        bool spellChapterNumbers, CancellationToken cancellationToken = default);
     Task<ProjectSnapshotDto> ImportPastedAsync(string projectId, long expectedRevision, ImportPastedText command, CancellationToken cancellationToken = default);
     Task<ProjectSnapshotDto> AppendPastedAsync(string projectId, long expectedRevision, AppendPastedText command, CancellationToken cancellationToken = default);
     Task<ProjectSnapshotDto> AppendFileAsync(string projectId, long expectedRevision, string textId, string displayName, Stream content, CancellationToken cancellationToken = default);
@@ -72,7 +74,11 @@ public sealed class StudioTextService(StudioProjectService projects) : IStudioTe
     public Task<ProjectSnapshotDto> ImportFileAsync(string projectId, long expectedRevision, string fileName, Stream content, CancellationToken cancellationToken = default)
         => ImportAsync(projectId, expectedRevision, fileName, token => importer.ImportFileAsync(content, token), cancellationToken);
     public Task<ProjectSnapshotDto> ImportBookFileAsync(string projectId, long expectedRevision, string fileName, Stream content, CancellationToken cancellationToken = default)
-        => CommitImportAsync(projectId, expectedRevision, fileName, (_, token) => importer.ImportBookFileAsync(content, token), cancellationToken);
+        => ImportBookFileAsync(projectId, expectedRevision, fileName, content, false, cancellationToken);
+    public Task<ProjectSnapshotDto> ImportBookFileAsync(string projectId, long expectedRevision, string fileName, Stream content,
+        bool spellChapterNumbers, CancellationToken cancellationToken = default)
+        => CommitImportAsync(projectId, expectedRevision, fileName, (_, token) => importer.ImportBookFileAsync(content, token), cancellationToken,
+            spellChapterNumbers: spellChapterNumbers);
 
     public Task<ProjectSnapshotDto> ImportPastedAsync(string projectId, long expectedRevision, ImportPastedText command, CancellationToken cancellationToken = default)
         => ImportAsync(projectId, expectedRevision, command.DisplayName, token =>
@@ -85,7 +91,7 @@ public sealed class StudioTextService(StudioProjectService projects) : IStudioTe
 
     private Task<ProjectSnapshotDto> CommitImportAsync(string projectId, long expectedRevision, string displayName,
         Func<string, CancellationToken, Task<IReadOnlyList<(string Title, ImportedText Source)>>> read,
-        CancellationToken cancellationToken, string? appendId = null)
+        CancellationToken cancellationToken, string? appendId = null, bool spellChapterNumbers = false)
         => projects.WriteAsync(projectId, expectedRevision, async (project, token) =>
         {
             try
@@ -108,14 +114,29 @@ public sealed class StudioTextService(StudioProjectService projects) : IStudioTe
                     var pieces = segmenter.Segment(normalized);
                     if (sources.Count > 1 && pieces.Count > TextImportService.MaximumProjectSegments - segments.Count)
                         throw new StudioException("text.project_limit");
+                    var heading = spellChapterNumbers && title != TextImportService.BookIntroductionTitle ? pieces.FirstOrDefault() : null;
+                    string? spokenHeading = heading == null ? null : TextImportService.SpellChapterHeading(heading.NormalizedTarget);
+                    string chapterSpoken = normalized.Spoken;
+                    if (heading != null && spokenHeading != null)
+                    {
+                        var range = heading.NormalizedRange;
+                        chapterSpoken = string.Concat(chapterSpoken.AsSpan(0, range.Start), spokenHeading,
+                            chapterSpoken.AsSpan(range.Start + range.Length));
+                    }
                     string chapterId = appendId ?? Guid.NewGuid().ToString("N");
                     var provenance = new TextProvenance(imported.SourceKind, title, imported.SourceEncoding, imported.SourceHash,
                         imported.OriginalByteCount, normalized.FrontendVersion, SemanticSegmenter.Version);
-                    chapters.Add(new(chapterId, chapterOrder++, title, imported.OriginalText, normalized.Normalized, normalized.Spoken, now, provenance));
+                    chapters.Add(new(chapterId, chapterOrder++, title, imported.OriginalText, normalized.Normalized, chapterSpoken, now, provenance));
                     foreach (var piece in pieces)
+                    {
+                        string spoken = piece.Sequence == 0 ? spokenHeading ?? piece.SpokenTarget : piece.SpokenTarget;
+                        string hash = spoken == piece.SpokenTarget ? piece.ContentHash : SemanticSegmenter.ComputeContentHashFromContextHashes(
+                            piece.NormalizedTarget, spoken, piece.PreviousSentenceContextHash, piece.NextSentenceContextHash,
+                            piece.FrontendVersion, piece.SegmenterVersion, piece.BoundaryAfter);
                         segments.Add(new(Guid.NewGuid().ToString("N"), chapterId, segmentOrder++, piece.OriginalText, piece.NormalizedTarget,
-                            piece.SpokenTarget, piece.ContentHash, "", null, null, 0, versions, state.Metadata.Parameters, "draft", false, now, now,
+                            spoken, hash, "", null, null, 0, versions, state.Metadata.Parameters, "draft", false, now, now,
                             null, piece.PreviousSentenceContextHash, piece.NextSentenceContextHash, piece.BoundaryAfter));
+                    }
                 }
                 await lease.RefreshAsync(token);
                 CheckAcceptance(project, expectedRevision, appendId != null);

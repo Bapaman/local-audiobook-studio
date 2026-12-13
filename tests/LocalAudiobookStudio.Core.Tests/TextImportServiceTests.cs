@@ -7,6 +7,51 @@ namespace LocalAudiobookStudio.Core.Tests;
 public class TextImportServiceTests
 {
     [Theory]
+    [InlineData("Глава 1", "Глава первая.")]
+    [InlineData("Глава 0003", "Глава третья.")]
+    [InlineData("глава 11: Запись 4", "глава одиннадцатая: Запись 4")]
+    [InlineData("ГЛАВА 40.", "ГЛАВА сороковая.")]
+    [InlineData("Глава 121 — День/ночь", "Глава сто двадцать первая — День/ночь")]
+    [InlineData("Глава 600", "Глава шестисотая.")]
+    [InlineData("Глава 1000", "Глава тысячная.")]
+    [InlineData("Глава 1018", "Глава одна тысяча восемнадцатая.")]
+    [InlineData("Глава 2400", "Глава две тысячи четырёхсотая.")]
+    [InlineData("Глава 4000", "Глава четырёхтысячная.")]
+    [InlineData("Глава 9999", "Глава девять тысяч девятьсот девяносто девятая.")]
+    [InlineData("Глава iv — Фонарь", "Глава четвёртая — Фонарь")]
+    [InlineData("Глава CDXLIX", "Глава четыреста сорок девятая.")]
+    [InlineData("Глава MMMDCCCLXXXVIII", "Глава три тысячи восемьсот восемьдесят восьмая.")]
+    [InlineData("Глава mmmcmxcix", "Глава три тысячи девятьсот девяносто девятая.")]
+    public void Spoken_heading_expands_the_numeral_as_a_feminine_ordinal(string heading, string spoken)
+        => Assert.Equal(spoken, TextImportService.SpellChapterHeading(heading));
+
+    [Theory]
+    [InlineData("Глава 0000")]
+    [InlineData("Глава 10000")]
+    [InlineData("Глава IIII")]
+    [InlineData("Глава IL")]
+    [InlineData("Глава MMMM")]
+    [InlineData("Глава 2 упоминается в тексте.")]
+    [InlineData("Глава 2 — Часы\u2028Первый абзац.")]
+    [InlineData("Вступление")]
+    [InlineData("")]
+    public void Unsupported_heading_has_no_spoken_suggestion(string heading)
+        => Assert.Null(TextImportService.SpellChapterHeading(heading));
+
+    [Fact]
+    public async Task Book_import_still_splits_on_a_noncanonical_roman_heading()
+    {
+        const string firstChapter = "Глава IIII\nПервый абзац.\n";
+        const string secondChapter = "Глава V\nВторой абзац.";
+        using var stream = new MemoryStream(Encoding.UTF8.GetBytes(firstChapter + secondChapter));
+
+        var chapters = await new TextImportService().ImportBookFileAsync(stream, TestContext.Current.CancellationToken);
+
+        Assert.Equal(["Глава IIII", "Глава V"], chapters.Select(chapter => chapter.Title));
+        Assert.Equal([firstChapter, secondChapter], chapters.Select(chapter => chapter.Source.OriginalText));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Stream_decoder_handles_fragmented_utf16_without_disposing_caller(bool bigEndian)

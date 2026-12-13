@@ -190,6 +190,61 @@ public sealed class UploadApiTests
     }
 
     [Theory]
+    [InlineData(true, "Глава первая.", "Глава четвёртая — Часы")]
+    [InlineData(false, "Глава 1", "Глава IV — Часы")]
+    public async Task Book_file_import_spells_only_the_chapter_numbers_when_requested(bool spellNumbers, string firstHeading, string secondHeading)
+    {
+        await using var host = await ApiTestHost.StartAsync();
+        var project = await host.CreateAsync();
+        string route = $"/api/projects/{project.Id}";
+        string introContinuation = new string('я', 315) + ".";
+        string[] sources = [$"Глава 7 {introContinuation}\r\n\r\n", "  Глава\u00a01\r\nЛида взяла 2 книги.\r\n", "Глава IV — Часы\nЧасы пробили 9."];
+        string metadata = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            displayName = "Книга.txt", splitChapters = true, spellChapterNumbers = spellNumbers
+        });
+        using var import = await host.SendAsync(HttpMethod.Post, route + "/text/file",
+            ApiTestHost.Multipart(Encoding.UTF8.GetBytes(string.Concat(sources)), metadata), project.ETag);
+        Assert.Equal(HttpStatusCode.OK, import.StatusCode);
+
+        using var reopened = await host.SendAsync(HttpMethod.Get, route);
+        Assert.Equal(import.Headers.ETag, reopened.Headers.ETag);
+        var snapshot = await ApiTestHost.JsonAsync(reopened);
+        var documents = snapshot.GetProperty("textDocuments").EnumerateArray().Select(chapter => chapter.GetProperty("document")).ToArray();
+        Assert.Equal(["Вступление", "Глава 1", "Глава IV — Часы"], documents.Select(document => document.GetProperty("displayName").GetString()));
+        Assert.Equal(sources, documents.Select(document => document.GetProperty("originalText").GetString()));
+        Assert.Equal(sources.Select(source => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(source)))),
+            documents.Select(document => document.GetProperty("sha256").GetString()));
+        var segments = snapshot.GetProperty("segments").EnumerateArray().ToArray();
+        Assert.Equal(["Глава 7", introContinuation, "Глава 1", "Лида взяла 2 книги.", "Глава IV — Часы", "Часы пробили 9."],
+            segments.Select(segment => segment.GetProperty("normalizedText").GetString()));
+        Assert.Equal(["Глава 7", introContinuation, firstHeading, "Лида взяла 2 книги.", secondHeading, "Часы пробили 9."],
+            segments.Select(segment => segment.GetProperty("spokenText").GetString()));
+
+        var heading = segments[2];
+        using var saveAgain = await host.SendAsync(HttpMethod.Patch, route + "/segments/" + heading.GetProperty("id").GetString(),
+            JsonContent.Create(new { spokenText = firstHeading }), reopened.Headers.ETag!.Tag);
+        Assert.Equal(HttpStatusCode.OK, saveAgain.StatusCode);
+        var savedHeading = (await ApiTestHost.JsonAsync(saveAgain)).GetProperty("segments")[2];
+        Assert.Equal(heading.GetProperty("contentHash").GetString(), savedHeading.GetProperty("contentHash").GetString());
+    }
+
+    [Fact]
+    public async Task Spelling_chapter_numbers_without_chapter_import_leaves_text_unaccepted()
+    {
+        await using var host = await ApiTestHost.StartAsync();
+        var project = await host.CreateAsync();
+        string route = $"/api/projects/{project.Id}";
+        using var upload = await host.SendAsync(HttpMethod.Post, route + "/text/file",
+            ApiTestHost.Multipart("Глава 1\nТекст."u8.ToArray(), """{"displayName":"Книга.txt","spellChapterNumbers":true}"""), project.ETag);
+        Assert.Equal(HttpStatusCode.BadRequest, upload.StatusCode);
+        Assert.Equal("request.invalid", (await ApiTestHost.JsonAsync(upload)).GetProperty("code").GetString());
+        using var snapshot = await host.SendAsync(HttpMethod.Get, route);
+        Assert.Equal(project.ETag, snapshot.Headers.ETag!.Tag);
+        Assert.False((await ApiTestHost.JsonAsync(snapshot)).GetProperty("hasAcceptedText").GetBoolean());
+    }
+
+    [Theory]
     [InlineData("sparse", 400, "text.chapters.not_found")]
     [InlineData("empty", 400, "text.chapters.empty")]
     [InlineData("limit", 413, "text.project_limit")]

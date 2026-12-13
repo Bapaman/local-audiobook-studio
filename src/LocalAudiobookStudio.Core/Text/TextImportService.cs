@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -32,9 +33,94 @@ public sealed class TextImportService
     public const int MaximumPastedCodeUnits = 8_000_000;
     public const int MaximumProjectTexts = 32;
     public const int MaximumProjectSegments = 10_000;
+    public const string BookIntroductionTitle = "Вступление";
+    private const string ChapterLineBreaks = "\r\n\u2028\u2029";
+    private const string ChapterHeadingPrefix = @"\Aглава[\t\p{Zs}]+";
+    private const string ArabicChapterNumber = "[0-9]{1,4}";
+    private const string ChapterHeadingSuffix = @"(?:[\t\p{Zs}]*[.:—–-].*)?\z";
+    private const RegexOptions HeadingOptions = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking;
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
-    private static readonly Regex ChapterHeading = new(@"\Aглава[\t\p{Zs}]+(?:[0-9]{1,4}|[ivxlcdm]{1,12})(?:[\t\p{Zs}]*[.:—–-].*)?\z",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+    private static readonly Regex ChapterHeading = new(
+        $"{ChapterHeadingPrefix}(?:{ArabicChapterNumber}|[ivxlcdm]{{1,12}}){ChapterHeadingSuffix}", HeadingOptions);
+    // The splitter still accepts its historical Roman tokens. Pronunciation requires canonical notation.
+    private const string CanonicalRomanNumber = "M{0,3}(?:CM|CD|D?C{0,3})(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3})";
+    private static readonly Regex SpokenChapterHeading = new(
+        $"{ChapterHeadingPrefix}(?:(?<arabic>{ArabicChapterNumber})|(?<roman>{CanonicalRomanNumber})){ChapterHeadingSuffix}", HeadingOptions);
+
+    private static readonly string[] SmallOrdinals =
+    [
+        "", "первая", "вторая", "третья", "четвёртая", "пятая", "шестая", "седьмая", "восьмая", "девятая",
+        "десятая", "одиннадцатая", "двенадцатая", "тринадцатая", "четырнадцатая", "пятнадцатая",
+        "шестнадцатая", "семнадцатая", "восемнадцатая", "девятнадцатая"
+    ];
+    private static readonly (string Cardinal, string Ordinal)[] Tens =
+    [
+        ("", ""), ("", ""), ("двадцать", "двадцатая"), ("тридцать", "тридцатая"), ("сорок", "сороковая"),
+        ("пятьдесят", "пятидесятая"), ("шестьдесят", "шестидесятая"), ("семьдесят", "семидесятая"),
+        ("восемьдесят", "восьмидесятая"), ("девяносто", "девяностая")
+    ];
+    private static readonly (string Cardinal, string Ordinal)[] Hundreds =
+    [
+        ("", ""), ("сто", "сотая"), ("двести", "двухсотая"), ("триста", "трёхсотая"),
+        ("четыреста", "четырёхсотая"), ("пятьсот", "пятисотая"), ("шестьсот", "шестисотая"),
+        ("семьсот", "семисотая"), ("восемьсот", "восьмисотая"), ("девятьсот", "девятисотая")
+    ];
+    private static readonly (string Cardinal, string Ordinal)[] Thousands =
+    [
+        ("", ""), ("одна тысяча", "тысячная"), ("две тысячи", "двухтысячная"), ("три тысячи", "трёхтысячная"),
+        ("четыре тысячи", "четырёхтысячная"), ("пять тысяч", "пятитысячная"), ("шесть тысяч", "шеститысячная"),
+        ("семь тысяч", "семитысячная"), ("восемь тысяч", "восьмитысячная"), ("девять тысяч", "девятитысячная")
+    ];
+
+    /// <summary>Spells the number of a normalized chapter heading as a feminine Russian ordinal.</summary>
+    public static string? SpellChapterHeading(string normalizedHeading)
+    {
+        if (string.IsNullOrEmpty(normalizedHeading) || normalizedHeading.AsSpan().ContainsAny(ChapterLineBreaks)) return null;
+        var match = SpokenChapterHeading.Match(normalizedHeading);
+        if (!match.Success) return null;
+
+        var arabic = match.Groups["arabic"];
+        var numeral = arabic.Success ? arabic : match.Groups["roman"];
+        int number = arabic.Success
+            ? int.Parse(numeral.ValueSpan, NumberStyles.None, CultureInfo.InvariantCulture)
+            : ReadCanonicalRomanNumber(numeral.ValueSpan);
+        if (number == 0) return null;
+
+        int end = numeral.Index + numeral.Length;
+        var suffix = end == normalizedHeading.Length ? "." : normalizedHeading[end..];
+        return normalizedHeading[..numeral.Index] + FeminineOrdinal(number) + suffix;
+    }
+
+    private static int ReadCanonicalRomanNumber(ReadOnlySpan<char> numeral)
+    {
+        int number = 0;
+        int previous = 0;
+        foreach (char symbol in numeral)
+        {
+            int current = char.ToUpperInvariant(symbol) switch
+            {
+                'I' => 1, 'V' => 5, 'X' => 10, 'L' => 50, 'C' => 100, 'D' => 500, 'M' => 1000, _ => 0
+            };
+            // In a subtractive pair, reverse the previous addition and subtract that value.
+            number += current > previous ? current - 2 * previous : current;
+            previous = current;
+        }
+        return number;
+    }
+
+    private static string FeminineOrdinal(int number)
+    {
+        if (number < 20) return SmallOrdinals[number];
+        var (place, names) = number switch
+        {
+            >= 1000 => (1000, Thousands),
+            >= 100 => (100, Hundreds),
+            _ => (10, Tens)
+        };
+        var (cardinal, ordinal) = names[number / place];
+        int remainder = number % place;
+        return remainder == 0 ? ordinal : $"{cardinal} {FeminineOrdinal(remainder)}";
+    }
 
     public async Task<ImportedText> ImportFileAsync(string path, CancellationToken cancellationToken = default)
     {
@@ -66,7 +152,7 @@ public sealed class TextImportService
         for (int start = 0; start < text.Length;)
         {
             token.ThrowIfCancellationRequested();
-            int lineLength = text.AsSpan(start).IndexOfAny("\r\n\u2028\u2029");
+            int lineLength = text.AsSpan(start).IndexOfAny(ChapterLineBreaks);
             int end = lineLength < 0 ? text.Length : start + lineLength;
             var line = text.AsSpan(start, end - start).Trim();
             if (line.StartsWith("глава", StringComparison.OrdinalIgnoreCase) && ChapterHeading.IsMatch(line))
@@ -83,7 +169,7 @@ public sealed class TextImportService
         if (headings.Count < 2) throw new TextException("text.chapters.not_found");
 
         var divisions = new List<(int Start, string Title)>();
-        if (!text.AsSpan(0, headings[0].Start).Trim().IsEmpty) divisions.Add((0, "Вступление"));
+        if (!text.AsSpan(0, headings[0].Start).Trim().IsEmpty) divisions.Add((0, BookIntroductionTitle));
         for (int i = 0; i < headings.Count; i++)
         {
             var heading = headings[i];
