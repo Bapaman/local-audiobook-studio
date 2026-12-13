@@ -84,3 +84,11 @@ docs/      описание проекта
 - [Презентация и материалы выступления](docs/presentation/README.md) — 26.10.2026.
 - [Сравнение моделей и методика оценки](docs/report/audiobook-project.md) — 20.11.2026 ([Word](docs/report/audiobook-project.docx) — 03.11.2026).
 - [Краткая глава 1 и области применения](docs/report/chapter-1-voice-data-short.md) — 20.11.2026 ([Word](docs/report/chapter-1-voice-data-short.docx) и [схема](docs/report/chapter-1-applications.png) — 09.11.2026).
+
+## UML-диаграммы для защиты
+
+1. [Варианты использования студии](docs/uml/01-use-cases.pdf)
+2. [Последовательность обработки запроса на озвучивание](docs/uml/02-sequence.pdf)
+3. [Активность от проверки записи до выдачи результата](docs/uml/03-activity.pdf)
+4. [Компоненты студии и их зависимости](docs/uml/04-components.pdf)
+5. [Виды диаграмм UML и выбор для проекта](docs/uml/05-uml-diagram-types.pdf)
